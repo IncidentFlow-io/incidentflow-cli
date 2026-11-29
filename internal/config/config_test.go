@@ -21,8 +21,15 @@ func TestEnvURLsMatchDeployedHosts(t *testing.T) {
 			t.Errorf("%s: got %+v, want %+v", env, got, want)
 		}
 	}
-	if GatewayURL(EnvLocal) != "" {
-		t.Error("local must have no default gateway")
+	// The agent accepts only wss://, and the local gateway is plain ws://.
+	if got := GatewayURL(EnvLocal); got != "" {
+		t.Errorf("local must have no default gateway, got %q", got)
+	}
+	if got := AgentAPIURL(EnvLocal, "http://localhost:8000"); got != "http://host.docker.internal:8000" {
+		t.Errorf("local agent API URL = %q", got)
+	}
+	if got := AgentAPIURL(EnvProd, "https://api.incidentflow.io"); got != "https://api.incidentflow.io" {
+		t.Errorf("prod agent API URL = %q", got)
 	}
 }
 

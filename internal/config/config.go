@@ -31,9 +31,13 @@ const (
 type EnvConfig struct {
 	AppURL string
 	APIURL string
-	// GatewayURL is the agent WebSocket gateway. Empty for local: there is no
-	// default local gateway, so `cluster install` requires --gateway-url.
+	// GatewayURL is the agent WebSocket gateway as seen from inside the
+	// cluster. It must be wss://: the agent refuses plaintext WebSockets.
 	GatewayURL string
+	// AgentAPIURL is the platform API as seen from inside the cluster. Empty
+	// means APIURL. Local clusters (kind, Docker Desktop) cannot reach the
+	// host's localhost, so the local environment uses host.docker.internal.
+	AgentAPIURL string
 }
 
 // Hostnames match the Istio VirtualServices in
@@ -49,9 +53,13 @@ var envMap = map[string]EnvConfig{
 		APIURL:     "https://dev-api.incidentflow.io",
 		GatewayURL: "wss://gateway-dev.incidentflow.io/agent-gateway/agents/ws",
 	},
+	// Local has no default gateway: the agent accepts only wss://, and the
+	// local agent-gateway serves plain ws://. Pass --gateway-url with a
+	// TLS endpoint, or install against --env dev.
 	EnvLocal: {
-		AppURL: "http://localhost:3001",
-		APIURL: "http://localhost:8000",
+		AppURL:      "http://localhost:3001",
+		APIURL:      "http://localhost:8000",
+		AgentAPIURL: "http://host.docker.internal:8000",
 	},
 }
 
@@ -65,6 +73,15 @@ var staleAPIURLs = map[string]string{
 // GatewayURL returns the agent gateway URL for an environment ("" if none).
 func GatewayURL(env string) string {
 	return envMap[env].GatewayURL
+}
+
+// AgentAPIURL returns the platform API URL an in-cluster agent should use for
+// an environment, or apiURL when the environment has no separate value.
+func AgentAPIURL(env, apiURL string) string {
+	if u := envMap[env].AgentAPIURL; u != "" {
+		return u
+	}
+	return apiURL
 }
 
 // EnvURLs returns the AppURL and APIURL for the given env name.

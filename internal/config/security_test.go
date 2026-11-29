@@ -28,6 +28,7 @@ func TestEveryEnvironmentMapsToItsHost(t *testing.T) {
 	}{
 		{EnvProd, "https://api.incidentflow.io", "https://app.incidentflow.io", "wss://gateway.incidentflow.io/agent-gateway/agents/ws"},
 		{EnvDev, "https://dev-api.incidentflow.io", "https://app-dev.incidentflow.io", "wss://gateway-dev.incidentflow.io/agent-gateway/agents/ws"},
+		// The agent accepts only wss://; the local gateway is plain ws://, so there is no default.
 		{EnvLocal, "http://localhost:8000", "http://localhost:3001", ""},
 	}
 	if len(cases) != len(envMap) {

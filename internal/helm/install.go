@@ -20,8 +20,12 @@ type InstallOptions struct {
 	// on stdin (--values -), never as arguments, and are removed from any
 	// helm output the CLI reports.
 	SecretSet map[string]string
-	Wait      bool
-	Timeout     string
+	// Values is a structured values document (lists, nested maps) passed on
+	// stdin together with SecretSet, for values --set cannot express cleanly
+	// such as namespaceAllowlist.
+	Values  map[string]any
+	Wait    bool
+	Timeout string
 	// ReuseValues keeps the release's current values (agent cluster name,
 	// URLs, registration token) when upgrading only the chart.
 	ReuseValues bool
@@ -46,13 +50,11 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 		args = append(args, "--reuse-values")
 	}
 
-	var stdin []byte
-	if len(opts.SecretSet) > 0 {
-		doc, err := json.Marshal(nestValues(opts.SecretSet))
-		if err != nil {
-			return err
-		}
-		stdin = doc
+	stdin, err := opts.valuesDocument()
+	if err != nil {
+		return err
+	}
+	if stdin != nil {
 		args = append(args, "--values", "-")
 	}
 
@@ -72,6 +74,32 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 		return fmt.Errorf("helm upgrade failed:\n%s", scrub(string(out), opts.SecretSet))
 	}
 	return nil
+}
+
+// valuesDocument merges Values and SecretSet into one JSON values document,
+// or returns nil when there is nothing to pass on stdin.
+func (opts InstallOptions) valuesDocument() ([]byte, error) {
+	if len(opts.Values) == 0 && len(opts.SecretSet) == 0 {
+		return nil, nil
+	}
+	doc := map[string]any{}
+	for k, v := range opts.Values {
+		doc[k] = v
+	}
+	mergeValues(doc, nestValues(opts.SecretSet))
+	return json.Marshal(doc)
+}
+
+func mergeValues(dst, src map[string]any) {
+	for k, v := range src {
+		if sm, ok := v.(map[string]any); ok {
+			if dm, ok := dst[k].(map[string]any); ok {
+				mergeValues(dm, sm)
+				continue
+			}
+		}
+		dst[k] = v
+	}
 }
 
 // nestValues turns {"a.b": v} into {"a": {"b": v}} for a values document.

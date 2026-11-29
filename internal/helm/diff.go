@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
@@ -49,7 +50,17 @@ func (c *Client) Diff(ctx context.Context, opts InstallOptions) (string, error) 
 	if opts.Version != "" && opts.Version != "latest" {
 		args = append(args, "--version", opts.Version)
 	}
+	stdin, err := opts.valuesDocument()
+	if err != nil {
+		return "", err
+	}
+	if stdin != nil {
+		args = append(args, "--values", "-")
+	}
 	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs(args)...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("helm diff failed:\n%s", string(out))

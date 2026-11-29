@@ -36,10 +36,12 @@ func deploymentReady(d *appsv1.Deployment) bool {
 	return d.Status.ReadyReplicas >= desired
 }
 
-func (c *Client) GetDeploymentStatus(ctx context.Context, namespace, name string) (string, error) {
+// GetDeploymentStatus returns a "ready/desired" summary and whether every
+// desired replica is ready.
+func (c *Client) GetDeploymentStatus(ctx context.Context, namespace, name string) (string, bool, error) {
 	d, err := c.clientset.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	desired := int32(1)
@@ -47,7 +49,7 @@ func (c *Client) GetDeploymentStatus(ctx context.Context, namespace, name string
 		desired = *d.Spec.Replicas
 	}
 
-	return fmt.Sprintf("%d/%d ready", d.Status.ReadyReplicas, desired), nil
+	return fmt.Sprintf("%d/%d ready", d.Status.ReadyReplicas, desired), deploymentReady(d), nil
 }
 
 // PodInfo is a pod's state as reported by Kubernetes.

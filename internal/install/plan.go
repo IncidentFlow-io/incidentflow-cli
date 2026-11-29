@@ -4,17 +4,22 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/incidentflow/incidentflow-cli/internal/kube"
 	"github.com/incidentflow/incidentflow-cli/internal/output"
 )
 
 // Plan describes what an installation will do before any mutations happen.
 type Plan struct {
-	Environment       EnvironmentInfo `json:"environment"`
-	Kubernetes        KubernetesInfo  `json:"kubernetes"`
-	Agent             AgentInfo       `json:"agent"`
-	Resources         []Resource      `json:"resources"`
-	HelmDiffAvailable bool            `json:"helm_diff_available"`
-	HelmDiff          string          `json:"helm_diff,omitempty"`
+	Environment EnvironmentInfo      `json:"environment"`
+	Kubernetes  KubernetesInfo       `json:"kubernetes"`
+	Agent       AgentInfo            `json:"agent"`
+	Existing    kube.ExistingInstall `json:"existing"`
+	Resources   []Resource           `json:"resources"`
+	Notes       []string             `json:"notes,omitempty"`
+	// Blockers explain why a real install would be refused.
+	Blockers          []string `json:"blockers,omitempty"`
+	HelmDiffAvailable bool     `json:"helm_diff_available"`
+	HelmDiff          string   `json:"helm_diff,omitempty"`
 }
 
 type EnvironmentInfo struct {
@@ -31,11 +36,13 @@ type KubernetesInfo struct {
 }
 
 type AgentInfo struct {
-	ClusterName string `json:"cluster_name"`
-	ChartRef    string `json:"chart"`
-	Version     string `json:"version"`
-	PlatformURL string `json:"platform_url"`
-	GatewayURL  string `json:"gateway_url"`
+	ClusterName   string            `json:"cluster_name"`
+	ChartRef      string            `json:"chart"`
+	Version       string            `json:"version"`
+	PlatformURL   string            `json:"platform_url"`
+	GatewayURL    string            `json:"gateway_url"`
+	Namespaces    []string          `json:"allowed_namespaces"`
+	NetworkPolicy NetworkPolicyPlan `json:"network_policy"`
 }
 
 type Resource struct {
@@ -44,16 +51,36 @@ type Resource struct {
 	Name   string `json:"name"`
 }
 
-func defaultResources(releaseName, namespace string) []Resource {
-	return []Resource{
-		{"+", "Namespace", namespace},
-		{"+", "ServiceAccount", releaseName},
-		{"+", "ConfigMap", releaseName + "-config"},
-		{"+", "Secret", "incidentflow-agent-credentials"},
-		{"+", "Deployment", releaseName},
-		{"+", "ClusterRole", releaseName},
-		{"+", "ClusterRoleBinding", releaseName},
+// planResources lists what the chart renders, marking objects that already
+// exist as updates.
+func planResources(opts Options, existing kube.ExistingInstall, networkPolicy bool) []Resource {
+	act := func(exists bool) string {
+		if exists {
+			return "~"
+		}
+		return "+"
 	}
+	release := opts.ReleaseName
+	inRelease := existing.DeploymentExists // the rest of the release exists with it
+	res := []Resource{
+		{act(existing.NamespaceExists), "Namespace", opts.Namespace},
+		{act(inRelease), "ServiceAccount", release},
+		{act(inRelease), "ConfigMap", release + "-config"},
+		{act(existing.HasCredentials || inRelease), "Secret", CredentialsSecretName},
+		{act(inRelease), "Role", opts.Namespace + "/" + release + "-credentials"},
+		{act(inRelease), "RoleBinding", opts.Namespace + "/" + release + "-credentials"},
+	}
+	for _, ns := range opts.Namespaces {
+		res = append(res,
+			Resource{act(inRelease), "Role", ns + "/" + release},
+			Resource{act(inRelease), "RoleBinding", ns + "/" + release},
+		)
+	}
+	if networkPolicy {
+		res = append(res, Resource{act(inRelease), "NetworkPolicy", release})
+	}
+	res = append(res, Resource{act(existing.DeploymentExists), "Deployment", release})
+	return res
 }
 
 // Print writes the human-readable plan to stderr; stdout stays for data.
@@ -88,6 +115,13 @@ func (p *Plan) Print() {
 	col("Version:", p.Agent.Version)
 	col("Platform URL:", p.Agent.PlatformURL)
 	col("Gateway URL:", p.Agent.GatewayURL)
+	col("Namespaces:", strings.Join(p.Agent.Namespaces, ", "))
+	if p.Agent.NetworkPolicy.Enabled {
+		col("Egress policy:", "gateway "+strings.Join(p.Agent.NetworkPolicy.GatewayCIDRs, ", ")+
+			"; API "+strings.Join(p.Agent.NetworkPolicy.KubernetesAPICIDRs, ", "))
+	} else {
+		col("Egress policy:", "disabled")
+	}
 	fmt.Fprintln(w)
 
 	fmt.Fprintln(w, "  Resources that may be created or updated:")
@@ -95,6 +129,15 @@ func (p *Plan) Print() {
 		fmt.Fprintf(w, "    %s %-24s %s\n", output.Green(r.Action), r.Kind, r.Name)
 	}
 	fmt.Fprintln(w)
+	for _, n := range p.Notes {
+		fmt.Fprintf(w, "  %s\n", n)
+	}
+	for _, b := range p.Blockers {
+		fmt.Fprintf(w, "  ✗ %s\n", b)
+	}
+	if len(p.Notes)+len(p.Blockers) > 0 {
+		fmt.Fprintln(w)
+	}
 }
 
 func (p *Plan) PrintDiff() {

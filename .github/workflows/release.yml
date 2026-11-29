@@ -162,7 +162,7 @@ jobs:
         run: sha256sum *.tar.gz | tee checksums.txt
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest@v4.2.2
         with:
           subject-path: |
             dist/*.tar.gz
@@ -183,6 +183,30 @@ jobs:
           else
             gh release create "$VERSION" dist/*.tar.gz dist/checksums.txt "${flags[@]}"
           fi
+
+      - name: Verify attestations of the published release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Check the files users actually download, not the local build copies.
+          dir="$(mktemp -d)"
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir "$dir"
+          count=0
+          for f in "$dir"/*; do
+            gh attestation verify "$f" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF"
+            count=$((count + 1))
+          done
+          if [[ "$count" -ne 5 ]]; then
+            echo "Expected 5 release files (4 archives + checksums.txt), found ${count}" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum --check checksums.txt)
 
   homebrew:
     needs:

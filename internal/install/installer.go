@@ -18,17 +18,20 @@ import (
 // APIClient is the subset of api.Client used by the installer.
 type APIClient interface {
 	CreateRegistrationToken(ctx context.Context, req api.CreateTokenRequest) (*api.CreateTokenResponse, error)
+	RevokeRegistrationToken(ctx context.Context, tokenID string) error
 	GetAgentStatus(ctx context.Context, clusterName string) (*api.AgentStatus, error)
 }
 
 // KubeClient is the subset of kube.Client used by the installer.
 type KubeClient interface {
+	ContextName() string
+	Server() string
 	Ping(ctx context.Context) error
 	CheckPermissions(ctx context.Context) error
 	WaitForDeployment(ctx context.Context, namespace, name string, timeout time.Duration) error
 	GetDeploymentStatus(ctx context.Context, namespace, name string) (string, error)
-	GetPodStatus(ctx context.Context, namespace, labelSelector string) ([]string, error)
-	GetEvents(ctx context.Context, namespace string) ([]string, error)
+	GetPodStatus(ctx context.Context, namespace, labelSelector string) ([]kube.PodInfo, error)
+	GetEvents(ctx context.Context, namespace string) ([]kube.EventInfo, error)
 }
 
 // HelmClientIface is the subset of helm.Client used by the installer.
@@ -43,10 +46,10 @@ type HelmClientIface interface {
 }
 
 type Installer struct {
-	API    APIClient
-	Kube   KubeClient
-	Helm   HelmClientIface
-	stdin  io.Reader // overridden in tests; defaults to os.Stdin
+	API   APIClient
+	Kube  KubeClient
+	Helm  HelmClientIface
+	Stdin io.Reader // answers the confirmation prompt; nil means os.Stdin on a terminal
 }
 
 // InstallCluster is the single source of truth for agent installation.
@@ -64,37 +67,40 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	if opts.ClusterName == "" {
 		return nil, fmt.Errorf("--name is required")
 	}
+	if opts.GatewayURL == "" {
+		return nil, fmt.Errorf("no agent gateway URL for environment %q: pass --gateway-url", opts.ConfigEnv)
+	}
 
 	output.Header("Installing IncidentFlow Agent")
 
 	// ── Phase A: Preflight ──────────────────────────────────────────────────
 
-	kubeCtx, err := kube.CurrentContext()
-	if err != nil {
-		return nil, err
-	}
-	output.Success(fmt.Sprintf("Kubernetes context detected: %s", kubeCtx))
+	// The context comes from the kube client itself, so the plan always names
+	// the cluster that helm and client-go will actually change.
+	kubeCtx := i.Kube.ContextName()
+	output.Done("kube_context_selected", fmt.Sprintf("Kubernetes context: %s", kubeCtx),
+		output.Fields{"kube_context": kubeCtx, "server": i.Kube.Server()})
 
 	if err := i.Kube.Ping(ctx); err != nil {
 		return nil, err
 	}
-	output.Success("Kubernetes API reachable")
+	output.Done("kube_api_reachable", "Kubernetes API reachable", output.Fields{"kube_context": kubeCtx})
 
 	helmVer, err := i.Helm.Version()
 	if err != nil {
 		return nil, err
 	}
-	output.Success(fmt.Sprintf("Helm detected: %s", helmVer))
+	output.Done("helm_detected", fmt.Sprintf("Helm detected: %s", helmVer), output.Fields{"helm_version": helmVer})
 
 	if err := i.Kube.CheckPermissions(ctx); err != nil {
 		return nil, err
 	}
-	output.Success("Permissions verified")
+	output.Done("kube_permissions_verified", "Permissions verified", nil)
 
 	if err := i.Helm.ShowChart(ctx, opts.ChartRef, opts.ChartVersion); err != nil {
 		return nil, err
 	}
-	output.Success("Helm chart found")
+	output.Done("helm_chart_found", "Helm chart found", output.Fields{"chart": opts.ChartRef, "chart_version": opts.ChartVersion})
 
 	// ── Phase B: Plan ───────────────────────────────────────────────────────
 
@@ -111,6 +117,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		},
 		Kubernetes: KubernetesInfo{
 			Context:   kubeCtx,
+			Server:    i.Kube.Server(),
 			Namespace: opts.Namespace,
 			Release:   opts.ReleaseName,
 		},
@@ -124,9 +131,15 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		Resources: defaultResources(opts.ReleaseName, opts.Namespace),
 	}
 
-	if !output.IsJSON() {
+	if output.Text() {
 		plan.Print()
 	}
+	output.Event(output.LevelInfo, "install_plan_ready", output.Fields{
+		"cluster_name": opts.ClusterName, "kube_context": kubeCtx, "server": plan.Kubernetes.Server,
+		"namespace": opts.Namespace, "release": opts.ReleaseName, "chart": opts.ChartRef,
+		"chart_version": version, "platform_url": opts.PlatformURL, "gateway_url": opts.GatewayURL,
+		"environment": opts.ConfigEnv, "dry_run": opts.DryRun,
+	})
 
 	// Helm diff — uses a placeholder token so no real token is ever created here.
 	if opts.ForceDiff && !i.Helm.HasDiffPlugin() {
@@ -155,49 +168,52 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 			}
 			if diffOut, err := i.Helm.Diff(ctx, diffOpts); err == nil {
 				plan.HelmDiff = diffOut
-			} else if !output.IsJSON() {
-				output.Info(fmt.Sprintf("Warning: helm diff failed: %s\n", err))
+			} else {
+				output.Warn(fmt.Sprintf("helm diff failed: %s", err))
 			}
 		}
 
-		if !output.IsJSON() {
+		if output.Text() {
 			plan.PrintDiff()
 		}
 	}
 
 	// Print equivalent helm command with token masked.
-	if opts.PrintCommand && !output.IsJSON() {
-		printHelmCommand(opts)
+	if opts.PrintCommand && output.Text() {
+		printHelmCommand(opts, kubeCtx)
 	}
 
 	// Dry run: output plan and exit before any mutations.
 	if opts.DryRun {
+		output.Done("install_dry_run_completed", "Dry run complete. No resources were created or modified.", nil)
 		if output.IsJSON() {
 			return nil, output.JSON(plan)
 		}
-		output.Info("Dry run complete. No resources were created or modified.")
 		return nil, nil
 	}
 
 	// ── Phase C: Confirmation ───────────────────────────────────────────────
 
-	if !opts.Yes && !output.IsJSON() {
-		r := i.stdin
+	if !opts.Yes {
+		r := i.Stdin
 		if r == nil {
+			if !output.Interactive() {
+				return nil, fmt.Errorf(
+					"confirmation required to install into context %q.\n\n"+
+						"Review the plan with --dry-run, then re-run with --yes.", kubeCtx)
+			}
 			r = os.Stdin
 		}
-		confirmed, err := promptConfirm(r, "Continue with installation? [y/N]: ")
+		confirmed, err := promptConfirm(r, fmt.Sprintf("Install into context %q? [y/N]: ", kubeCtx))
 		if err != nil {
 			return nil, err
 		}
 		if !confirmed {
-			fmt.Println()
-			fmt.Println("Installation cancelled.")
-			fmt.Println("No registration token was created.")
-			fmt.Println("No Kubernetes resources were changed.")
+			output.Done("install_cancelled",
+				"\nInstallation cancelled.\nNo registration token was created.\nNo Kubernetes resources were changed.", nil)
 			return nil, nil
 		}
-		fmt.Println()
+		fmt.Fprintln(output.Err())
 	}
 
 	// ── Phase D: Mutations ──────────────────────────────────────────────────
@@ -209,7 +225,9 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	if err != nil {
 		return nil, err
 	}
-	output.Success("Registration token created")
+	output.RegisterSecret(tokenResp.RegistrationToken)
+	output.Done("registration_token_created", "Registration token created",
+		output.Fields{"token_id": tokenResp.TokenItem.ID, "cluster_name": opts.ClusterName})
 
 	helmOpts := helm.InstallOptions{
 		ReleaseName: opts.ReleaseName,
@@ -218,17 +236,28 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		Namespace:   opts.Namespace,
 		Wait:        false, // we handle waiting ourselves below
 		Set: map[string]string{
-			"agent.clusterName":       opts.ClusterName,
-			"agent.platformUrl":       opts.PlatformURL,
-			"agent.gatewayUrl":        opts.GatewayURL,
+			"agent.clusterName": opts.ClusterName,
+			"agent.platformUrl": opts.PlatformURL,
+			"agent.gatewayUrl":  opts.GatewayURL,
+		},
+		// Never on the helm command line: other local users can read it.
+		SecretSet: map[string]string{
 			"agent.registrationToken": tokenResp.RegistrationToken,
 		},
 	}
 
 	if err := i.Helm.Upgrade(ctx, helmOpts); err != nil {
+		// The token was never delivered to an agent; do not leave it usable.
+		if rerr := i.API.RevokeRegistrationToken(ctx, tokenResp.TokenItem.ID); rerr != nil {
+			output.Warn(fmt.Sprintf("Could not revoke the unused registration token %s: %s", tokenResp.TokenItem.ID, rerr))
+		} else {
+			output.Done("registration_token_revoked", "Unused registration token revoked",
+				output.Fields{"token_id": tokenResp.TokenItem.ID})
+		}
 		return nil, err
 	}
-	output.Success("Helm release installed")
+	output.Done("helm_release_installed", "Helm release installed",
+		output.Fields{"release": opts.ReleaseName, "namespace": opts.Namespace, "kube_context": kubeCtx})
 
 	timeout := time.Duration(opts.TimeoutSeconds) * time.Second
 
@@ -238,7 +267,8 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 			opts.ClusterName,
 		)
 	}
-	output.Success("Deployment available")
+	output.Done("deployment_available", "Deployment available",
+		output.Fields{"deployment": opts.ReleaseName, "namespace": opts.Namespace})
 
 	agentStatus, err := i.pollUntilOnline(ctx, opts.ClusterName, timeout)
 	if err != nil {
@@ -247,13 +277,13 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 			opts.ClusterName,
 		)
 	}
-	output.Success("Agent registered")
-	output.Success("Heartbeat received")
-
-	output.Info(fmt.Sprintf("\nCluster %s is Online.", opts.ClusterName))
+	output.Done("cluster_online", fmt.Sprintf("Agent registered, heartbeat received\n\nCluster %s is Online.", opts.ClusterName),
+		output.Fields{"cluster_name": opts.ClusterName, "cluster_id": agentStatus.ClusterID, "agent_version": agentStatus.AgentVersion})
 
 	return &Result{
+		ClusterID:     agentStatus.ClusterID,
 		ClusterName:   opts.ClusterName,
+		KubeContext:   kubeCtx,
 		Namespace:     opts.Namespace,
 		ReleaseName:   opts.ReleaseName,
 		TokenID:       tokenResp.TokenItem.ID,
@@ -265,7 +295,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 }
 
 func promptConfirm(r io.Reader, prompt string) (bool, error) {
-	fmt.Print(prompt)
+	fmt.Fprint(output.Err(), prompt)
 	scanner := bufio.NewScanner(r)
 	if scanner.Scan() {
 		answer := strings.TrimSpace(strings.ToLower(scanner.Text()))
@@ -279,21 +309,25 @@ func promptConfirm(r io.Reader, prompt string) (bool, error) {
 
 // printHelmCommand prints the equivalent helm command with the token masked.
 // Never prints real tokens.
-func printHelmCommand(opts Options) {
-	fmt.Println()
-	fmt.Println("Equivalent Helm command:")
-	fmt.Println()
-	fmt.Printf("  helm upgrade --install %s %s \\\n", opts.ReleaseName, opts.ChartRef)
-	fmt.Printf("    --namespace %s \\\n", opts.Namespace)
-	fmt.Printf("    --create-namespace \\\n")
-	if opts.ChartVersion != "" && opts.ChartVersion != "latest" {
-		fmt.Printf("    --version %s \\\n", opts.ChartVersion)
+func printHelmCommand(opts Options, kubeCtx string) {
+	w := output.Err()
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Equivalent Helm command:")
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "  helm upgrade --install %s %s \\\n", opts.ReleaseName, opts.ChartRef)
+	if kubeCtx != "" {
+		fmt.Fprintf(w, "    --kube-context %s \\\n", kubeCtx)
 	}
-	fmt.Printf("    --set agent.clusterName=%s \\\n", opts.ClusterName)
-	fmt.Printf("    --set agent.platformUrl=%s \\\n", opts.PlatformURL)
-	fmt.Printf("    --set agent.gatewayUrl=%s \\\n", opts.GatewayURL)
-	fmt.Printf("    --set agent.registrationToken=<TOKEN_MASKED>\n")
-	fmt.Println()
+	fmt.Fprintf(w, "    --namespace %s \\\n", opts.Namespace)
+	fmt.Fprintf(w, "    --create-namespace \\\n")
+	if opts.ChartVersion != "" && opts.ChartVersion != "latest" {
+		fmt.Fprintf(w, "    --version %s \\\n", opts.ChartVersion)
+	}
+	fmt.Fprintf(w, "    --set agent.clusterName=%s \\\n", opts.ClusterName)
+	fmt.Fprintf(w, "    --set agent.platformUrl=%s \\\n", opts.PlatformURL)
+	fmt.Fprintf(w, "    --set agent.gatewayUrl=%s \\\n", opts.GatewayURL)
+	fmt.Fprintf(w, "    --set agent.registrationToken=<TOKEN_MASKED>\n")
+	fmt.Fprintln(w)
 }
 
 func (i *Installer) pollUntilOnline(ctx context.Context, clusterName string, timeout time.Duration) (*api.AgentStatus, error) {
@@ -301,7 +335,7 @@ func (i *Installer) pollUntilOnline(ctx context.Context, clusterName string, tim
 
 	for time.Now().Before(deadline) {
 		status, err := i.API.GetAgentStatus(ctx, clusterName)
-		if err == nil && status.Status == "online" {
+		if err == nil && (status.Connected || status.Status == "online") {
 			return status, nil
 		}
 

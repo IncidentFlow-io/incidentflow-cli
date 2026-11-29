@@ -46,10 +46,10 @@ type DeviceTokenResponse struct {
 }
 
 type TokenPair struct {
-	AccessToken        string `json:"access_token"`
-	RefreshToken       string `json:"refresh_token"`
-	ExpiresIn          int    `json:"expires_in"`
-	RefreshExpiresIn   int    `json:"refresh_expires_in"`
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	ExpiresIn        int    `json:"expires_in"`
+	RefreshExpiresIn int    `json:"refresh_expires_in"`
 }
 
 type DeviceApprovedResult struct {
@@ -108,4 +108,11 @@ func (r *DeviceTokenResponse) Approved() (*DeviceApprovedResult, error) {
 		Name:      user.Name,
 		Workspace: workspace,
 	}, nil
+}
+
+// RevokeSession revokes the session behind the current access token
+// (DELETE /api/v1/auth/sessions/current). Personal API keys have no session;
+// the server answers 204 for them too.
+func (c *Client) RevokeSession(ctx context.Context) error {
+	return c.do(ctx, "DELETE", "/api/v1/auth/sessions/current", nil, nil)
 }

@@ -1,11 +1,19 @@
-// Package mcp exposes IncidentFlow installer logic as MCP tool handlers.
-// All cluster management tools call the same Go installer package used by the CLI —
-// there is no duplicated installation logic here.
+// Package mcp holds MCP-style tool handlers that reuse the CLI's installer code.
+//
+// Status: this package is a library, not an MCP server. Nothing in this
+// repository registers these handlers with an MCP transport yet, so no AI
+// client can call them today. A local stdio MCP server would wrap Registry.
+// Handlers write progress only to stderr (see internal/output), so they are
+// safe to run behind a stdio transport, whose stdout is the protocol stream.
+//
+// Mutating handlers (install, uninstall, upgrade) skip the CLI confirmation
+// prompt: the MCP client must get the user's approval before calling them.
 package mcp
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/incidentflow/incidentflow-cli/internal/api"
@@ -21,90 +29,132 @@ type ToolHandler func(ctx context.Context, params json.RawMessage) (any, error)
 // Registry returns all registered MCP tool handlers.
 func Registry(cfg *config.Config) map[string]ToolHandler {
 	return map[string]ToolHandler{
-		"incidentflow.install_cluster":         installCluster(cfg),
-		"incidentflow.cluster_status":          clusterStatus(cfg),
-		"incidentflow.list_clusters":           listClusters(cfg),
-		"incidentflow.uninstall_cluster":       uninstallCluster(cfg),
-		"incidentflow.diagnose_cluster":        diagnoseCluster(cfg),
-		"incidentflow.upgrade_agent":           upgradeAgent(cfg),
-		"incidentflow.rotate_agent_credentials": rotateCredentials(cfg),
+		"incidentflow.install_cluster":    installCluster(cfg),
+		"incidentflow.cluster_status":     clusterStatus(cfg),
+		"incidentflow.list_clusters":      listClusters(cfg),
+		"incidentflow.uninstall_cluster":  uninstallCluster(cfg),
+		"incidentflow.deregister_cluster": deregisterCluster(cfg),
+		"incidentflow.diagnose_cluster":   diagnoseCluster(cfg),
+		"incidentflow.upgrade_agent":      upgradeAgent(cfg),
 	}
 }
 
-func newInstaller(cfg *config.Config) (*install.Installer, error) {
-	kubeClient, err := kube.NewClient()
+func decode(params json.RawMessage, v any) error {
+	if len(params) == 0 {
+		params = []byte("{}")
+	}
+	if err := json.Unmarshal(params, v); err != nil {
+		return fmt.Errorf("invalid params: %w", err)
+	}
+	return nil
+}
+
+func requireName(name string) error {
+	if name == "" {
+		return errors.New("cluster_name is required")
+	}
+	return nil
+}
+
+func newInstaller(cfg *config.Config, kubeContext string) (*install.Installer, error) {
+	kubeClient, err := kube.NewClient(kubeContext)
 	if err != nil {
 		return nil, err
 	}
-	helmClient, err := helm.NewClient()
+	helmClient, err := helm.NewClient(kubeClient.ContextName())
+	if err != nil {
+		return nil, err
+	}
+	apiClient, err := api.NewClientFromConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &install.Installer{
-		API:  api.NewClient(cfg.APIURL, cfg.Token, cfg.Workspace),
+		API:  apiClient,
 		Kube: kubeClient,
 		Helm: helmClient,
 	}, nil
 }
 
 type installClusterParams struct {
-	ClusterName string `json:"cluster_name"`
-	DisplayName string `json:"display_name"`
-	Namespace   string `json:"namespace"`
-	Wait        bool   `json:"wait"`
+	ClusterName  string `json:"cluster_name"`
+	DisplayName  string `json:"display_name"`
+	KubeContext  string `json:"kube_context"`
+	Namespace    string `json:"namespace"`
+	ChartVersion string `json:"chart_version"`
+	DryRun       bool   `json:"dry_run"`
 }
 
 func installCluster(cfg *config.Config) ToolHandler {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p installClusterParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		if err := requireName(p.ClusterName); err != nil {
+			return nil, err
 		}
 
-		installer, err := newInstaller(cfg)
+		installer, err := newInstaller(cfg, p.KubeContext)
 		if err != nil {
 			return nil, err
 		}
 
-		result, err := installer.InstallCluster(ctx, install.Options{
-			ClusterName: p.ClusterName,
-			DisplayName: p.DisplayName,
-			Namespace:   p.Namespace,
-			Yes:         true, // MCP always skips confirmation; caller must obtain user approval first
+		return installer.InstallCluster(ctx, install.Options{
+			ClusterName:  p.ClusterName,
+			DisplayName:  p.DisplayName,
+			Namespace:    p.Namespace,
+			ChartVersion: p.ChartVersion,
+			PlatformURL:  cfg.APIURL,
+			DryRun:       p.DryRun,
+			NoDiff:       true,
+			ConfigEnv:    cfg.Env,
+			ConfigAppURL: cfg.AppURL,
+			Yes:          true, // caller must obtain user approval first
 		})
-		if err != nil {
-			return nil, err
-		}
-
-		return result, nil
 	}
 }
 
 type clusterNameParams struct {
 	ClusterName string `json:"cluster_name"`
+	KubeContext string `json:"kube_context"`
+	Namespace   string `json:"namespace"`
 }
 
 func clusterStatus(cfg *config.Config) ToolHandler {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p clusterNameParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
+		if err := decode(params, &p); err != nil {
+			return nil, err
 		}
-
-		client := api.NewClient(cfg.APIURL, cfg.Token, cfg.Workspace)
+		if err := requireName(p.ClusterName); err != nil {
+			return nil, err
+		}
+		client, err := api.NewClientFromConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
 		return client.GetAgentStatus(ctx, p.ClusterName)
 	}
 }
 
 func listClusters(cfg *config.Config) ToolHandler {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
-		client := api.NewClient(cfg.APIURL, cfg.Token, cfg.Workspace)
-		return client.ListAgents(ctx)
+		client, err := api.NewClientFromConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		clusters, err := client.ListClusters(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"items": clusters}, nil
 	}
 }
 
 type uninstallParams struct {
 	ClusterName       string `json:"cluster_name"`
+	KubeContext       string `json:"kube_context"`
 	Namespace         string `json:"namespace"`
 	RevokeCredentials bool   `json:"revoke_credentials"`
 }
@@ -112,8 +162,11 @@ type uninstallParams struct {
 func uninstallCluster(cfg *config.Config) ToolHandler {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p uninstallParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		if err := requireName(p.ClusterName); err != nil {
+			return nil, err
 		}
 
 		namespace := p.Namespace
@@ -121,7 +174,21 @@ func uninstallCluster(cfg *config.Config) ToolHandler {
 			namespace = config.DefaultNamespace
 		}
 
-		helmClient, err := helm.NewClient()
+		// Check the credentials before touching the cluster, so a bad
+		// login cannot leave the release removed but the cluster registered.
+		var apiClient *api.Client
+		var err error
+		if p.RevokeCredentials {
+			if apiClient, err = api.NewClientFromConfig(cfg); err != nil {
+				return nil, err
+			}
+		}
+
+		kubeClient, err := kube.NewClient(p.KubeContext)
+		if err != nil {
+			return nil, err
+		}
+		helmClient, err := helm.NewClient(kubeClient.ContextName())
 		if err != nil {
 			return nil, err
 		}
@@ -130,46 +197,76 @@ func uninstallCluster(cfg *config.Config) ToolHandler {
 			return nil, err
 		}
 
-		if p.RevokeCredentials {
-			client := api.NewClient(cfg.APIURL, cfg.Token, cfg.Workspace)
-			_ = client.DeleteAgent(ctx, p.ClusterName)
+		result := map[string]any{
+			"cluster_name":         p.ClusterName,
+			"kube_context":         kubeClient.ContextName(),
+			"helm_release_removed": true,
+			"deregistered":         false,
 		}
 
-		return map[string]string{"status": "uninstalled", "cluster_name": p.ClusterName}, nil
+		if p.RevokeCredentials {
+			resp, err := apiClient.DeregisterCluster(ctx, p.ClusterName)
+			if err != nil {
+				// Report the partial state instead of hiding it.
+				return result, fmt.Errorf("helm release removed, but the cluster is still registered: %w", err)
+			}
+			result["deregistered"] = resp.Removed
+		}
+
+		return result, nil
+	}
+}
+
+func deregisterCluster(cfg *config.Config) ToolHandler {
+	return func(ctx context.Context, params json.RawMessage) (any, error) {
+		var p clusterNameParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		if err := requireName(p.ClusterName); err != nil {
+			return nil, err
+		}
+		client, err := api.NewClientFromConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return client.DeregisterCluster(ctx, p.ClusterName)
 	}
 }
 
 func diagnoseCluster(cfg *config.Config) ToolHandler {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p clusterNameParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
+		if err := decode(params, &p); err != nil {
+			return nil, err
 		}
 
-		installer, err := newInstaller(cfg)
+		installer, err := newInstaller(cfg, p.KubeContext)
 		if err != nil {
 			return nil, err
 		}
 
-		// Diagnose outputs to stdout; for MCP we also return platform status
-		_ = installer.Diagnose(ctx, install.DiagnosticsOptions{
+		return installer.Diagnose(ctx, install.DiagnosticsOptions{
 			ClusterName: p.ClusterName,
+			Namespace:   p.Namespace,
 		})
-
-		client := api.NewClient(cfg.APIURL, cfg.Token, cfg.Workspace)
-		return client.GetAgentStatus(ctx, p.ClusterName)
 	}
 }
 
+// upgradeAgent upgrades the chart and keeps the release's current values
+// (cluster name, URLs, registration token). Without --reuse-values the
+// upgrade would reset them to chart defaults and disconnect the agent.
 func upgradeAgent(cfg *config.Config) ToolHandler {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p struct {
-			ClusterName string `json:"cluster_name"`
-			Namespace   string `json:"namespace"`
-			ChartRef    string `json:"chart_ref"`
+			ClusterName  string `json:"cluster_name"`
+			KubeContext  string `json:"kube_context"`
+			Namespace    string `json:"namespace"`
+			ChartRef     string `json:"chart_ref"`
+			ChartVersion string `json:"chart_version"`
 		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
+		if err := decode(params, &p); err != nil {
+			return nil, err
 		}
 
 		namespace := p.Namespace
@@ -181,7 +278,11 @@ func upgradeAgent(cfg *config.Config) ToolHandler {
 			chartRef = config.DefaultChartRef
 		}
 
-		helmClient, err := helm.NewClient()
+		kubeClient, err := kube.NewClient(p.KubeContext)
+		if err != nil {
+			return nil, err
+		}
+		helmClient, err := helm.NewClient(kubeClient.ContextName())
 		if err != nil {
 			return nil, err
 		}
@@ -189,35 +290,17 @@ func upgradeAgent(cfg *config.Config) ToolHandler {
 		if err := helmClient.Upgrade(ctx, helm.InstallOptions{
 			ReleaseName: config.DefaultRelease,
 			ChartRef:    chartRef,
+			Version:     p.ChartVersion,
 			Namespace:   namespace,
+			ReuseValues: true,
 		}); err != nil {
 			return nil, err
 		}
 
-		return map[string]string{"status": "upgraded", "cluster_name": p.ClusterName}, nil
-	}
-}
-
-func rotateCredentials(cfg *config.Config) ToolHandler {
-	return func(ctx context.Context, params json.RawMessage) (any, error) {
-		var p clusterNameParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
-		}
-
-		client := api.NewClient(cfg.APIURL, cfg.Token, cfg.Workspace)
-
-		tokenResp, err := client.CreateRegistrationToken(ctx, api.CreateTokenRequest{
-			ClusterName: p.ClusterName,
-		})
-		if err != nil {
-			return nil, err
-		}
-
 		return map[string]string{
+			"status":       "upgraded",
 			"cluster_name": p.ClusterName,
-			"token_id":     tokenResp.TokenItem.ID,
-			"status":       "rotated",
+			"kube_context": kubeClient.ContextName(),
 		}, nil
 	}
 }

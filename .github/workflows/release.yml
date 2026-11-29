@@ -1,0 +1,261 @@
+name: release
+
+# Push a tag to release:
+#   v0.1.0       -> GitHub Release + Homebrew formula update
+#   v0.2.0-rc.1  -> GitHub pre-release only (Homebrew tap is not touched)
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Existing tag to (re)release, e.g. v0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BIN: incidentflow
+  MODULE: github.com/incidentflow/incidentflow-cli
+  TAP_REPO: IncidentFlow-io/homebrew-tap
+  FORMULA: Formula/incidentflow-cli.rb
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - name: Prepare release metadata
+        id: release
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            version="$INPUT_VERSION"
+          else
+            version="$GITHUB_REF_NAME"
+          fi
+
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "Tag must look like v1.2.3 or v1.2.3-rc.1, got: $version" >&2
+            exit 1
+          fi
+
+          if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs:
+      - prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.version }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Vet and test
+        env:
+          GOWORK: "off"
+        run: |
+          go vet ./...
+          go test ./...
+
+  build:
+    needs:
+      - prepare
+      - test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: darwin, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: linux, goarch: amd64 }
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.version }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build archive
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="${BIN}_${VERSION#v}_${GOOS}_${GOARCH}"
+          mkdir -p "dist/${name}"
+          go build -trimpath \
+            -ldflags "-s -w -X ${MODULE}/internal/cli.Version=${VERSION}" \
+            -o "dist/${name}/${BIN}" ./cmd/incidentflow
+          cp README.md "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          echo "ARCHIVE=dist/${name}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Smoke test (linux/amd64 only)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          tar -C "$dir" -xzf "$ARCHIVE"
+          out="$("$dir"/*/"${BIN}" --version)"
+          echo "$out"
+          [[ "$out" == *"$VERSION"* ]]
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: archive-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs:
+      - prepare
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          pattern: archive-*
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz | tee checksums.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(--repo "$GITHUB_REPOSITORY" --title "$VERSION" --generate-notes --verify-tag)
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist/*.tar.gz dist/checksums.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$VERSION" dist/*.tar.gz dist/checksums.txt "${flags[@]}"
+          fi
+
+  homebrew:
+    needs:
+      - prepare
+      - release
+    if: needs.prepare.outputs.prerelease == 'false'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check tap token
+        env:
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_GITHUB_TOKEN" ]; then
+            echo "HOMEBREW_TAP_GITHUB_TOKEN secret is missing or empty. Add a fine-grained PAT with contents:write access to IncidentFlow-io/homebrew-tap." >&2
+            exit 1
+          fi
+
+      - name: Checkout tap repo
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ env.TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+
+      - name: Update formula url and sha256
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${VERSION}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output source.tar.gz "$url"
+          sha="$(shasum -a 256 source.tar.gz | cut -d' ' -f1)"
+          rm source.tar.gz
+
+          sed -i '' -E \
+            -e "s#^  url \".*\"#  url \"${url}\"#" \
+            -e "s#^  sha256 \".*\"#  sha256 \"${sha}\"#" \
+            "$FORMULA"
+
+          grep -q "url \"${url}\"" "$FORMULA"
+          grep -q "sha256 \"${sha}\"" "$FORMULA"
+          git diff -- "$FORMULA"
+
+      - name: Install and test formula before publishing
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew tap-new --no-git ci/verify
+          cp "$FORMULA" "$(brew --repository ci/verify)/Formula/"
+          brew install --build-from-source ci/verify/incidentflow-cli
+          brew test ci/verify/incidentflow-cli
+          incidentflow --version | grep -F "$VERSION"
+
+      - name: Commit and push formula
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.email "ci-bot@incidentflow.io"
+          git config user.name "CI Bot"
+          git add "$FORMULA"
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit. Formula already points to ${VERSION}."
+            exit 0
+          fi
+
+          git commit -m "incidentflow-cli ${VERSION}"
+          git push

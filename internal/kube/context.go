@@ -3,6 +3,7 @@ package kube
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -13,6 +14,7 @@ type ContextInfo struct {
 	Current bool
 }
 
+// CurrentContext returns the kubeconfig's current-context.
 func CurrentContext() (string, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := rules.Load()
@@ -57,5 +59,5 @@ func KubeconfigPath() string {
 		return v
 	}
 	home, _ := os.UserHomeDir()
-	return home + "/.kube/config"
+	return filepath.Join(home, ".kube", "config")
 }

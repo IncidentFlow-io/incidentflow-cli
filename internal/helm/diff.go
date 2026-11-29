@@ -49,7 +49,7 @@ func (c *Client) Diff(ctx context.Context, opts InstallOptions) (string, error) 
 	if opts.Version != "" && opts.Version != "latest" {
 		args = append(args, "--version", opts.Version)
 	}
-	cmd := exec.CommandContext(ctx, c.helmBin, args...)
+	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs(args)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("helm diff failed:\n%s", string(out))

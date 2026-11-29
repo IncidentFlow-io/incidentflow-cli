@@ -50,7 +50,16 @@ func (c *Client) GetDeploymentStatus(ctx context.Context, namespace, name string
 	return fmt.Sprintf("%d/%d ready", d.Status.ReadyReplicas, desired), nil
 }
 
-func (c *Client) GetPodStatus(ctx context.Context, namespace, labelSelector string) ([]string, error) {
+// PodInfo is a pod's state as reported by Kubernetes.
+type PodInfo struct {
+	Name     string `json:"name"`
+	Phase    string `json:"phase"`
+	Ready    bool   `json:"ready"`
+	Restarts int32  `json:"restarts"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+func (c *Client) GetPodStatus(ctx context.Context, namespace, labelSelector string) ([]PodInfo, error) {
 	pods, err := c.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labelSelector,
 	})
@@ -58,24 +67,50 @@ func (c *Client) GetPodStatus(ctx context.Context, namespace, labelSelector stri
 		return nil, err
 	}
 
-	var lines []string
+	out := make([]PodInfo, 0, len(pods.Items))
 	for _, p := range pods.Items {
-		lines = append(lines, fmt.Sprintf("  %s  %s", p.Name, string(p.Status.Phase)))
+		info := PodInfo{Name: p.Name, Phase: string(p.Status.Phase), Reason: p.Status.Reason}
+		for _, cond := range p.Status.Conditions {
+			if cond.Type == "Ready" && cond.Status == "True" {
+				info.Ready = true
+			}
+		}
+		for _, cs := range p.Status.ContainerStatuses {
+			info.Restarts += cs.RestartCount
+			if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+				info.Reason = cs.State.Waiting.Reason
+			}
+		}
+		out = append(out, info)
 	}
-	return lines, nil
+	return out, nil
 }
 
-func (c *Client) GetEvents(ctx context.Context, namespace string) ([]string, error) {
-	events, err := c.clientset.CoreV1().Events(namespace).List(ctx, metav1.ListOptions{})
+// EventInfo is a Kubernetes Warning event.
+type EventInfo struct {
+	Reason  string `json:"reason"`
+	Object  string `json:"object"`
+	Message string `json:"message"`
+	Count   int32  `json:"count,omitempty"`
+}
+
+// GetEvents returns Warning events in the namespace.
+func (c *Client) GetEvents(ctx context.Context, namespace string) ([]EventInfo, error) {
+	events, err := c.clientset.CoreV1().Events(namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: "type=Warning",
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	var lines []string
+	out := make([]EventInfo, 0, len(events.Items))
 	for _, e := range events.Items {
-		if e.Type == "Warning" {
-			lines = append(lines, fmt.Sprintf("  [%s] %s: %s", e.Reason, e.InvolvedObject.Name, e.Message))
-		}
+		out = append(out, EventInfo{
+			Reason:  e.Reason,
+			Object:  e.InvolvedObject.Kind + "/" + e.InvolvedObject.Name,
+			Message: e.Message,
+			Count:   e.Count,
+		})
 	}
-	return lines, nil
+	return out, nil
 }

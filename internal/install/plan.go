@@ -3,6 +3,8 @@ package install
 import (
 	"fmt"
 	"strings"
+
+	"github.com/incidentflow/incidentflow-cli/internal/output"
 )
 
 // Plan describes what an installation will do before any mutations happen.
@@ -23,6 +25,7 @@ type EnvironmentInfo struct {
 
 type KubernetesInfo struct {
 	Context   string `json:"context"`
+	Server    string `json:"server,omitempty"`
 	Namespace string `json:"namespace"`
 	Release   string `json:"release"`
 }
@@ -53,62 +56,68 @@ func defaultResources(releaseName, namespace string) []Resource {
 	}
 }
 
+// Print writes the human-readable plan to stderr; stdout stays for data.
 func (p *Plan) Print() {
+	w := output.Err()
 	col := func(label, value string) {
-		fmt.Printf("    %-16s %s\n", label, value)
+		fmt.Fprintf(w, "    %-16s %s\n", label, value)
 	}
 
-	fmt.Println()
-	fmt.Println("Installation Plan")
-	fmt.Println()
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Installation Plan")
+	fmt.Fprintln(w)
 
-	fmt.Println("  Environment")
+	fmt.Fprintln(w, "  Environment")
 	col("Env:", p.Environment.Env)
 	col("App URL:", p.Environment.AppURL)
 	col("API URL:", p.Environment.APIURL)
-	fmt.Println()
+	fmt.Fprintln(w)
 
-	fmt.Println("  Kubernetes")
+	fmt.Fprintln(w, "  Kubernetes")
 	col("Context:", p.Kubernetes.Context)
+	if p.Kubernetes.Server != "" {
+		col("Server:", p.Kubernetes.Server)
+	}
 	col("Namespace:", p.Kubernetes.Namespace)
 	col("Release:", p.Kubernetes.Release)
-	fmt.Println()
+	fmt.Fprintln(w)
 
-	fmt.Println("  Agent")
+	fmt.Fprintln(w, "  Agent")
 	col("Cluster name:", p.Agent.ClusterName)
 	col("Chart:", p.Agent.ChartRef)
 	col("Version:", p.Agent.Version)
 	col("Platform URL:", p.Agent.PlatformURL)
 	col("Gateway URL:", p.Agent.GatewayURL)
-	fmt.Println()
+	fmt.Fprintln(w)
 
-	fmt.Println("  Resources that may be created or updated:")
+	fmt.Fprintln(w, "  Resources that may be created or updated:")
 	for _, r := range p.Resources {
-		fmt.Printf("    \033[32m%s\033[0m %-24s %s\n", r.Action, r.Kind, r.Name)
+		fmt.Fprintf(w, "    %s %-24s %s\n", output.Green(r.Action), r.Kind, r.Name)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 }
 
 func (p *Plan) PrintDiff() {
-	fmt.Println("Helm Diff")
-	fmt.Println()
+	w := output.Err()
+	fmt.Fprintln(w, "Helm Diff")
+	fmt.Fprintln(w)
 
 	if !p.HelmDiffAvailable {
-		fmt.Println("  helm-diff plugin not installed. Skipping detailed diff.")
-		fmt.Println("  Install it with:")
-		fmt.Println("    helm plugin install https://github.com/databus23/helm-diff")
-		fmt.Println()
+		fmt.Fprintln(w, "  helm-diff plugin not installed. Skipping detailed diff.")
+		fmt.Fprintln(w, "  Install it with:")
+		fmt.Fprintln(w, "    helm plugin install https://github.com/databus23/helm-diff")
+		fmt.Fprintln(w)
 		return
 	}
 
 	if strings.TrimSpace(p.HelmDiff) == "" {
-		fmt.Println("  No changes detected.")
-		fmt.Println()
+		fmt.Fprintln(w, "  No changes detected.")
+		fmt.Fprintln(w)
 		return
 	}
 
 	for _, line := range strings.Split(strings.TrimRight(p.HelmDiff, "\n"), "\n") {
-		fmt.Println("  " + line)
+		fmt.Fprintln(w, "  "+line)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 }

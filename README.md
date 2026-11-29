@@ -15,7 +15,7 @@ Official CLI for [IncidentFlow](https://incidentflow.io) — install and manage 
 - Waits for the deployment to roll out
 - Confirms the cluster is **Online** in IncidentFlow
 
-The same installation logic is also exposed as MCP tools (`incidentflow.install_cluster`, etc.) so Claude Code, Cursor, Windsurf, ChatGPT with MCP, and Codex CLI can all drive cluster installs through the exact same Go code path.
+Every command can print machine-readable JSON (`--output json`) and write its logs as JSON Lines in the IncidentFlow platform log format (`--log-format json`), so scripts, CI and AI agents can use it the same way people do.
 
 ---
 
@@ -85,17 +85,33 @@ Flags:
 ### 2. Log in
 
 ```bash
-incidentflow login
+incidentflow login              # production  → https://api.incidentflow.io
+incidentflow login --env dev    # dev         → https://dev-api.incidentflow.io
+incidentflow login --env local  # localhost   → http://localhost:8000
 ```
 
-You will be prompted for your workspace slug and an API token (`if_pat_xxx`).  
-Credentials are saved to `~/.incidentflow/config.yaml` (mode `0600`).
+The CLI opens your browser and shows a confirmation code. Approve the request
+there; the CLI saves an access token and a refresh token to
+`~/.incidentflow/config.yaml` (mode `0600`). The access token is refreshed
+automatically when it expires; when the refresh token expires too, run
+`incidentflow login` again.
 
-To pass credentials non-interactively (CI/scripts):
+For CI and scripts, use a Personal API Key (`if_pat_...`). Read it from stdin so
+it never lands in shell history or the process list:
 
 ```bash
-incidentflow login --workspace myworkspace --token if_pat_xxx
+incidentflow login --workspace myworkspace --token-stdin < "$TOKEN_FILE"
 ```
+
+Or skip `login` entirely with environment variables:
+
+```bash
+export INCIDENTFLOW_TOKEN=if_pat_xxx
+export INCIDENTFLOW_WORKSPACE=myworkspace
+```
+
+`incidentflow logout` revokes the browser session on the server and removes
+local credentials.
 
 ### 3. Verify authentication
 
@@ -104,61 +120,116 @@ incidentflow whoami
 ```
 
 ```
-Email:     you@example.com
-Workspace: myworkspace
-API URL:   https://platform-api.incidentflow.io
+Email:       you@example.com
+Workspace:   myworkspace
+Environment: prod
+App URL:     https://app.incidentflow.io
+API URL:     https://api.incidentflow.io
 ```
+
+---
+
+## Output and logs
+
+Every command follows the same contract, so it is safe to pipe into `jq` or
+call from an AI agent:
+
+| | `--output text` (default) | `--output json` / `-o json` |
+|---|---|---|
+| stdout | human-readable result | exactly one JSON document |
+| stderr | progress, warnings, errors | errors only, as `{"error": {...}}` |
+| prompts | yes, on a terminal | never — mutating commands need `--yes` |
+| colors | on a terminal, unless `NO_COLOR` | never |
+| exit code | non-zero on error | non-zero on error |
+
+`--log-format json` (or `INCIDENTFLOW_LOG_FORMAT=json`, the same variable the
+platform services read) turns everything on stderr into JSON Lines in the
+platform log format from `incidentflow-logging`:
+
+```json
+{"timestamp":"2026-11-29T10:00:00.123456Z","level":"info","event":"helm_release_installed","logger":"incidentflow.cli","service":"incidentflow-cli","command":"incidentflow cluster install","message":"Helm release installed","release":"incidentflow-k8s-agent","namespace":"incidentflow-agent","kube_context":"prod-eu-west-1"}
+```
+
+- `level` is `debug`, `info`, `warning` or `error`;
+- `event` is a stable snake_case id (`login_succeeded`, `install_plan_ready`,
+  `registration_token_created`, `cluster_online`, `cluster_deregistered`,
+  `command_failed`, …); `message` is the human text;
+- tokens, passwords, `Authorization` headers and `if_pat_` keys are redacted
+  with the same rules as the platform.
+
+Both flags combine: `-o json --log-format json` gives a JSON result on stdout
+and JSON Lines on stderr.
 
 ---
 
 ## Installing an Agent into a cluster
 
-Point `kubectl` at your target cluster, then run:
+Choose the target cluster explicitly with `--context` (a kubeconfig context).
+Without it the CLI uses the current context. The plan always shows the context
+and API server before anything changes:
 
 ```bash
-incidentflow cluster install --name production-eu-west-1
+incidentflow cluster install --name production-eu-west-1 --context prod-eu-west-1
 ```
-
-The CLI will run through all preflight checks and print live progress:
 
 ```
 Installing IncidentFlow Agent
 
-✓ Kubernetes context detected: production
+✓ Kubernetes context: prod-eu-west-1
 ✓ Kubernetes API reachable
 ✓ Helm detected: v3.15.0
 ✓ Permissions verified
+✓ Helm chart found
+
+Installation Plan
+  ...
+  Kubernetes
+    Context:         prod-eu-west-1
+    Server:          https://k8s.prod.example.com
+  ...
+
+Install into context "prod-eu-west-1"? [y/N]: y
+
 ✓ Registration token created
 ✓ Helm release installed
 ✓ Deployment available
-✓ Agent registered
-✓ Heartbeat received
+✓ Agent registered, heartbeat received
 
 Cluster production-eu-west-1 is Online.
 ```
+
+Without a terminal (CI, AI agents, `--output json`) the CLI never prompts:
+review the plan with `--dry-run`, then re-run with `--yes`.
 
 ### Full install options
 
 ```bash
 incidentflow cluster install \
   --name production-eu-west-1 \
+  --context prod-eu-west-1 \
   --display-name "Production EU West 1" \
   --namespace incidentflow-agent \
-  --platform-url https://platform-api.incidentflow.io \
+  --platform-url https://api.incidentflow.io \
   --gateway-url wss://gateway.incidentflow.io/agent-gateway/agents/ws \
   --chart oci://ghcr.io/incidentflow-io/charts/incidentflow-k8s-agent \
-  --wait
+  --yes
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--name` | *(required)* | Unique cluster identifier used in IncidentFlow |
+| `--context` | current context | Kubeconfig context to install into (also passed to Helm as `--kube-context`) |
 | `--display-name` | same as `--name` | Human-readable label shown in the UI |
 | `--namespace` | `incidentflow-agent` | Kubernetes namespace to install into |
-| `--platform-url` | from config | IncidentFlow platform API URL |
-| `--gateway-url` | `wss://gateway.incidentflow.io/...` | WebSocket gateway URL |
+| `--release` | `incidentflow-k8s-agent` | Helm release name |
+| `--platform-url` | API of the logged-in environment | IncidentFlow platform API URL |
+| `--gateway-url` | gateway of the logged-in environment | Agent WebSocket gateway (`gateway.incidentflow.io` for prod, `gateway-dev.incidentflow.io` for dev; required for `--env local`) |
 | `--chart` | `oci://ghcr.io/...` | Helm chart OCI reference |
-| `--wait` | `true` | Wait for agent to become Online before exiting |
+| `--chart-version` | latest | Helm chart version |
+| `--yes`, `-y` | `false` | Skip the confirmation (required without a terminal) |
+| `--dry-run` | `false` | Show the plan and exit; no token is created, nothing changes |
+| `--diff` / `--no-diff` | auto | Force or skip `helm diff` |
+| `--print-command` | `false` | Print the equivalent Helm command (token masked) |
 
 ---
 
@@ -168,6 +239,7 @@ List all registered clusters:
 
 ```bash
 incidentflow cluster status
+incidentflow cluster status -o json | jq '.items[] | {cluster_name, agent_status, connected}'
 ```
 
 Check a specific cluster:
@@ -178,10 +250,11 @@ incidentflow cluster status --name production-eu-west-1
 
 ```
 Cluster:        production-eu-west-1
-Status:         online
+Cluster ID:     cl_8f2c...
+Agent status:   online
 Last heartbeat: 12s ago
 Agent version:  v0.1.0
-Namespace:      incidentflow-agent
+Environment:    production
 ```
 
 ---
@@ -191,74 +264,57 @@ Namespace:      incidentflow-agent
 If an agent is not connecting or behaving unexpectedly:
 
 ```bash
-incidentflow cluster diagnose --name production-eu-west-1
+incidentflow cluster diagnose --name production-eu-west-1 --context prod-eu-west-1
 ```
 
-This checks:
+Each check names where its data comes from:
 
-- Helm release status
-- Kubernetes Deployment readiness
-- Pod phase and names
-- Warning events in the namespace
-- Platform API agent status and last heartbeat
+- `local_helm` — Helm release status in the selected kubeconfig context
+- `local_kubernetes` — Deployment readiness, pods (ready, restarts, reason), Warning events
+- `platform_api` — what IncidentFlow reports: agent status, last heartbeat, version
 
-Example output:
-
-```
-Diagnostics: production-eu-west-1
-
-Helm release:
-  incidentflow-k8s-agent  incidentflow-agent  deployed
-
-Deployment:
-  1/1 ready
-
-Pods:
-  incidentflow-k8s-agent-7d9f8b-xkp2q  Running
-
-Warning events:
-  no warnings
-
-Platform status:
-  Status: online
-  Last heartbeat: 8s ago
-  Agent version: v0.1.0
-```
+The report flags a likely wrong context — for example, when the platform sees
+the cluster online but the selected context has no agent release. The command
+exits non-zero when the agent is not healthy; `-o json` returns the full report.
 
 ---
 
-## Uninstall
+## Uninstall and deregister
 
-Remove the Helm release from a cluster:
+These are two separate actions:
+
+| Command | Changes | Leaves |
+|---|---|---|
+| `cluster uninstall` | removes the Helm release from the selected context | the cluster registered in IncidentFlow |
+| `cluster deregister` | removes the cluster from IncidentFlow and revokes its agent credentials | anything running in Kubernetes |
 
 ```bash
-incidentflow cluster uninstall --name production-eu-west-1
+incidentflow cluster uninstall --name production-eu-west-1 --context prod-eu-west-1
+incidentflow cluster deregister --name production-eu-west-1
 ```
 
-Also deregister the cluster from the platform:
-
-```bash
-incidentflow cluster uninstall --name production-eu-west-1 --revoke-credentials
-```
+`cluster uninstall --revoke-credentials` does both. If the Helm release is
+removed but deregistration fails, the command reports it and exits non-zero.
+`deregister` asks for confirmation on a terminal; elsewhere pass `--yes`.
 
 ---
 
 ## Configuration file
 
-Stored at `~/.incidentflow/config.yaml`:
+Stored at `~/.incidentflow/config.yaml` (mode `0600`):
 
 ```yaml
-api_url: https://platform-api.incidentflow.io
+env: prod
+app_url: https://app.incidentflow.io
+api_url: https://api.incidentflow.io
 workspace: myworkspace
-token: if_pat_xxx
+token: <access token or if_pat_ key>
+refresh_token: <browser logins only>
 ```
 
 Environment variables override the config file (prefix `INCIDENTFLOW_`):
-
-```bash
-export INCIDENTFLOW_TOKEN=if_pat_xxx
-export INCIDENTFLOW_WORKSPACE=myworkspace
-```
+`INCIDENTFLOW_TOKEN`, `INCIDENTFLOW_WORKSPACE`, `INCIDENTFLOW_API_URL`,
+`INCIDENTFLOW_ENV`. `INCIDENTFLOW_LOG_FORMAT=json` enables JSON logs.
 
 ---
 
@@ -273,25 +329,34 @@ incidentflow cluster install --help
 incidentflow cluster status --help
 incidentflow cluster diagnose --help
 incidentflow cluster uninstall --help
+incidentflow cluster deregister --help
 ```
 
 ---
 
-## MCP tools
+## MCP tool handlers (not a server yet)
 
-The `pkg/mcp` package exposes all cluster operations as MCP tool handlers that share the **same Go installer code** as the CLI. No installation logic is duplicated.
+`pkg/mcp` contains tool handlers that reuse the same installer code as the CLI.
+**Nothing in this repository runs them as an MCP server yet**, so AI clients
+cannot call them today. A local stdio MCP server would wrap `mcp.Registry`;
+handlers already keep stdout clean for that.
 
-| MCP tool | Equivalent CLI command |
+| Handler | Equivalent CLI command |
 |---|---|
-| `incidentflow.install_cluster` | `cluster install` |
-| `incidentflow.cluster_status` | `cluster status` |
-| `incidentflow.list_clusters` | `cluster status` (all) |
+| `incidentflow.install_cluster` | `cluster install --yes` |
+| `incidentflow.cluster_status` | `cluster status --name` |
+| `incidentflow.list_clusters` | `cluster status` |
 | `incidentflow.uninstall_cluster` | `cluster uninstall` |
+| `incidentflow.deregister_cluster` | `cluster deregister --yes` |
 | `incidentflow.diagnose_cluster` | `cluster diagnose` |
-| `incidentflow.upgrade_agent` | *(helm upgrade only)* |
-| `incidentflow.rotate_agent_credentials` | *(token rotation)* |
+| `incidentflow.upgrade_agent` | `helm upgrade --reuse-values` |
 
-When an AI assistant (Claude Code, Cursor, ChatGPT with MCP) is asked to install an IncidentFlow Agent, it calls `incidentflow.install_cluster` which internally runs the exact same `InstallCluster()` function defined in `internal/install/installer.go`.
+Mutating handlers do not prompt: the MCP client must get the user's approval
+first. They all take an optional `kube_context`.
+
+The hosted IncidentFlow MCP server (`mcp.incidentflow.io`) is a separate
+service: it can read clusters through the platform, but it has no access to
+your local kubeconfig and cannot install agents.
 
 ---
 
@@ -307,8 +372,8 @@ incidentflow-cli/
     helm/                 Helm client (upgrade, uninstall, status)
     install/              Core installer — single source of truth
     kube/                 Kubernetes client (context, RBAC check, rollout wait)
-    output/               Terminal printer (✓/✗ colors, JSON mode)
-  pkg/mcp/                MCP tool handlers
+    output/               stdout/stderr contract, JSON output, platform-format JSON logs
+  pkg/mcp/                MCP tool handlers (library, no server yet)
   Makefile
 ```
 
@@ -346,6 +411,14 @@ Required permissions:
   - create serviceaccounts
   - create clusterroles
   - create clusterrolebindings
+```
+
+**Wrong or missing kubeconfig context:**
+```
+Kubernetes context "prod" not found in kubeconfig.
+
+Run:
+  kubectl config get-contexts
 ```
 
 **Agent did not come Online:**

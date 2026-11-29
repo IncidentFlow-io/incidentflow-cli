@@ -30,7 +30,9 @@ type Options struct {
 
 // Result is returned after a successful install (JSON-serialisable).
 type Result struct {
+	ClusterID     string `json:"cluster_id,omitempty"`
 	ClusterName   string `json:"cluster_name"`
+	KubeContext   string `json:"kube_context"`
 	Namespace     string `json:"namespace"`
 	ReleaseName   string `json:"release_name"`
 	TokenID       string `json:"token_id"`
@@ -48,7 +50,7 @@ func (o *Options) applyDefaults() {
 		o.PlatformURL = config.DefaultAPIURL()
 	}
 	if o.GatewayURL == "" {
-		o.GatewayURL = config.DefaultGatewayURL
+		o.GatewayURL = config.GatewayURL(o.ConfigEnv)
 	}
 	if o.ChartRef == "" {
 		o.ChartRef = config.DefaultChartRef

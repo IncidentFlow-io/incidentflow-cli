@@ -1,7 +1,9 @@
 package helm
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -13,8 +15,16 @@ type InstallOptions struct {
 	Version     string // chart version; empty or "latest" means no --version flag
 	Namespace   string
 	Set         map[string]string
-	Wait        bool
+	// SecretSet holds values that must not appear in the process list
+	// (e.g. agent.registrationToken). They reach helm as a values document
+	// on stdin (--values -), never as arguments, and are removed from any
+	// helm output the CLI reports.
+	SecretSet map[string]string
+	Wait      bool
 	Timeout     string
+	// ReuseValues keeps the release's current values (agent cluster name,
+	// URLs, registration token) when upgrading only the chart.
+	ReuseValues bool
 }
 
 func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
@@ -32,6 +42,20 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 		args = append(args, "--set", fmt.Sprintf("%s=%s", k, v))
 	}
 
+	if opts.ReuseValues {
+		args = append(args, "--reuse-values")
+	}
+
+	var stdin []byte
+	if len(opts.SecretSet) > 0 {
+		doc, err := json.Marshal(nestValues(opts.SecretSet))
+		if err != nil {
+			return err
+		}
+		stdin = doc
+		args = append(args, "--values", "-")
+	}
+
 	if opts.Wait {
 		args = append(args, "--wait")
 		if opts.Timeout != "" {
@@ -39,18 +63,50 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, c.helmBin, args...)
+	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs(args)...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("helm upgrade failed:\n%s", string(out))
+		return fmt.Errorf("helm upgrade failed:\n%s", scrub(string(out), opts.SecretSet))
 	}
 	return nil
 }
 
+// nestValues turns {"a.b": v} into {"a": {"b": v}} for a values document.
+func nestValues(flat map[string]string) map[string]any {
+	root := map[string]any{}
+	for key, v := range flat {
+		parts := strings.Split(key, ".")
+		m := root
+		for _, p := range parts[:len(parts)-1] {
+			next, ok := m[p].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				m[p] = next
+			}
+			m = next
+		}
+		m[parts[len(parts)-1]] = v
+	}
+	return root
+}
+
+// scrub removes secret values from helm output before it is reported.
+func scrub(out string, secrets map[string]string) string {
+	for _, v := range secrets {
+		if v != "" {
+			out = strings.ReplaceAll(out, v, "[REDACTED]")
+		}
+	}
+	return out
+}
+
 func (c *Client) Uninstall(ctx context.Context, releaseName, namespace string) error {
-	cmd := exec.CommandContext(ctx, c.helmBin,
+	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs([]string{
 		"uninstall", releaseName, "--namespace", namespace,
-	)
+	})...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("helm uninstall failed:\n%s", string(out))
@@ -59,52 +115,50 @@ func (c *Client) Uninstall(ctx context.Context, releaseName, namespace string) e
 }
 
 type ReleaseStatus struct {
-	Name      string
-	Namespace string
-	Status    string
-	Chart     string
-	Revision  string
+	Name         string `json:"name"`
+	Namespace    string `json:"namespace"`
+	Status       string `json:"status"`
+	Chart        string `json:"chart,omitempty"`
+	ChartVersion string `json:"chart_version,omitempty"`
+	AppVersion   string `json:"app_version,omitempty"`
+	Revision     int    `json:"revision"`
 }
 
 func (c *Client) Status(ctx context.Context, releaseName, namespace string) (*ReleaseStatus, error) {
-	cmd := exec.CommandContext(ctx, c.helmBin,
+	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs([]string{
 		"status", releaseName, "--namespace", namespace, "--output", "json",
-	)
+	})...)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("helm release %q not found in namespace %q", releaseName, namespace)
 	}
 
-	// Parse minimal fields without importing helm SDK
-	status := string(out)
-	rs := &ReleaseStatus{
-		Name:      releaseName,
-		Namespace: namespace,
+	var raw struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+		Version   int    `json:"version"`
+		Info      struct {
+			Status string `json:"status"`
+		} `json:"info"`
+		Chart struct {
+			Metadata struct {
+				Name       string `json:"name"`
+				Version    string `json:"version"`
+				AppVersion string `json:"appVersion"`
+			} `json:"metadata"`
+		} `json:"chart"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, fmt.Errorf("parsing helm status: %w", err)
 	}
 
-	if v := extractJSON(status, "\"status\":"); v != "" {
-		rs.Status = v
-	}
-	if v := extractJSON(status, "\"chart\":"); v != "" {
-		rs.Chart = v
-	}
-
-	return rs, nil
-}
-
-func extractJSON(s, key string) string {
-	idx := strings.Index(s, key)
-	if idx < 0 {
-		return ""
-	}
-	rest := s[idx+len(key):]
-	rest = strings.TrimSpace(rest)
-	if len(rest) == 0 || rest[0] != '"' {
-		return ""
-	}
-	end := strings.Index(rest[1:], "\"")
-	if end < 0 {
-		return ""
-	}
-	return rest[1 : end+1]
+	return &ReleaseStatus{
+		Name:         releaseName,
+		Namespace:    namespace,
+		Status:       raw.Info.Status,
+		Chart:        raw.Chart.Metadata.Name,
+		ChartVersion: raw.Chart.Metadata.Version,
+		AppVersion:   raw.Chart.Metadata.AppVersion,
+		Revision:     raw.Version,
+	}, nil
 }

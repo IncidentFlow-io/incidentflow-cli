@@ -44,6 +44,10 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 		forceDiff, _ := flags.GetBool("diff")
 		noDiff, _ := flags.GetBool("no-diff")
 		printCommand, _ := flags.GetBool("print-command")
+		namespaces, _ := flags.GetStringSlice("namespaces")
+		networkPolicy, _ := flags.GetBool("network-policy")
+		gatewayCIDRs, _ := flags.GetStringSlice("gateway-cidr")
+		kubeAPICIDRs, _ := flags.GetStringSlice("kubernetes-api-cidr")
 
 		cfg, err := requireAuth()
 		if err != nil {
@@ -51,9 +55,16 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 		}
 
 		if platformURL == "" {
-			platformURL = cfg.APIURL
+			platformURL = config.AgentAPIURL(cfg.Env, cfg.APIURL)
 		} else if err := checkPlatformURL(cfg, platformURL); err != nil {
 			return err
+		}
+		if gatewayURL == "" {
+			gatewayURL = config.GatewayURL(cfg.Env)
+		}
+		// Local gateways listen on a plain port the chart's policy does not allow.
+		if cfg.Env == config.EnvLocal && !flags.Changed("network-policy") {
+			networkPolicy = false
 		}
 
 		installer, err := newInstaller(cfg, kubeContext)
@@ -62,21 +73,27 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 		}
 
 		result, err := installer.InstallCluster(context.Background(), install.Options{
-			ClusterName:  name,
-			DisplayName:  displayName,
-			Namespace:    namespace,
-			PlatformURL:  platformURL,
-			GatewayURL:   gatewayURL,
-			ChartRef:     chartRef,
-			ChartVersion: chartVersion,
-			ReleaseName:  releaseName,
-			Yes:          yes,
-			DryRun:       dryRun,
-			ForceDiff:    forceDiff,
-			NoDiff:       noDiff,
-			PrintCommand: printCommand,
-			ConfigEnv:    cfg.Env,
-			ConfigAppURL: cfg.AppURL,
+			ClusterName:        name,
+			DisplayName:        displayName,
+			Namespace:          namespace,
+			PlatformURL:        platformURL,
+			GatewayURL:         gatewayURL,
+			ChartRef:           chartRef,
+			ChartVersion:       chartVersion,
+			ReleaseName:        releaseName,
+			Yes:                yes,
+			DryRun:             dryRun,
+			ForceDiff:          forceDiff,
+			NoDiff:             noDiff,
+			PrintCommand:       printCommand,
+			Namespaces:         namespaces,
+			NetworkPolicy:      networkPolicy,
+			GatewayCIDRs:       gatewayCIDRs,
+			KubernetesAPICIDRs: kubeAPICIDRs,
+			InstallerVersion:   "incidentflow-cli/" + Version,
+			ConfigEnv:          cfg.Env,
+			ConfigAppURL:       cfg.AppURL,
+			ConfigAPIURL:       cfg.APIURL,
 		})
 		if err != nil {
 			return err
@@ -146,6 +163,7 @@ type uninstallResult struct {
 	ClusterName          string `json:"cluster_name"`
 	KubeContext          string `json:"kube_context,omitempty"`
 	HelmReleaseRemoved   bool   `json:"helm_release_removed"`
+	HelmReleaseAbsent    bool   `json:"helm_release_absent,omitempty"`
 	Deregistered         bool   `json:"deregistered"`
 	GatewayDisconnected  bool   `json:"gateway_disconnected,omitempty"`
 	DeregistrationFailed string `json:"deregistration_error,omitempty"`
@@ -196,12 +214,20 @@ non-zero even though the Helm release was removed.`,
 		output.Header(fmt.Sprintf("Uninstalling IncidentFlow Agent from %s (context %s)", name, kubeClient.ContextName()))
 
 		res := uninstallResult{ClusterName: name, KubeContext: kubeClient.ContextName()}
-		if err := helmClient.Uninstall(context.Background(), releaseName, namespace); err != nil {
-			return err
+		// A missing release means the agent is already gone from this cluster;
+		// that must not stop --revoke-credentials from deregistering it.
+		if _, statusErr := helmClient.Status(context.Background(), releaseName, namespace); statusErr != nil {
+			res.HelmReleaseAbsent = true
+			output.Info(fmt.Sprintf("No Helm release %q in namespace %s (context %s); nothing to remove from Kubernetes.",
+				releaseName, namespace, res.KubeContext))
+		} else {
+			if err := helmClient.Uninstall(context.Background(), releaseName, namespace); err != nil {
+				return err
+			}
+			res.HelmReleaseRemoved = true
+			output.Done("helm_release_uninstalled", "Helm release removed",
+				output.Fields{"release": releaseName, "namespace": namespace, "kube_context": res.KubeContext})
 		}
-		res.HelmReleaseRemoved = true
-		output.Done("helm_release_uninstalled", "Helm release removed",
-			output.Fields{"release": releaseName, "namespace": namespace, "kube_context": res.KubeContext})
 
 		var deregErr error
 		if revoke {
@@ -216,7 +242,7 @@ non-zero even though the Helm release was removed.`,
 			}
 		}
 		if deregErr != nil {
-			return fmt.Errorf("helm release removed, but the cluster is still registered: %w", deregErr)
+			return fmt.Errorf("the cluster is still registered in IncidentFlow: %w", deregErr)
 		}
 		return nil
 	},
@@ -344,15 +370,19 @@ func init() {
 	clusterInstallCmd.Flags().String("context", "", contextHelp)
 	clusterInstallCmd.Flags().String("namespace", config.DefaultNamespace, "Kubernetes namespace")
 	clusterInstallCmd.Flags().String("release", config.DefaultRelease, "Helm release name")
-	clusterInstallCmd.Flags().String("platform-url", "", "IncidentFlow platform API URL (default: the logged-in environment's API)")
-	clusterInstallCmd.Flags().String("gateway-url", "", "Agent gateway WebSocket URL (default: the logged-in environment's gateway)")
+	clusterInstallCmd.Flags().String("platform-url", "", "Platform API URL as seen from inside the cluster (default: the logged-in environment's; host.docker.internal for --env local)")
+	clusterInstallCmd.Flags().String("gateway-url", "", "Agent gateway WebSocket URL as seen from inside the cluster (default: the logged-in environment's gateway)")
 	clusterInstallCmd.Flags().String("chart", config.DefaultChartRef, "Helm chart reference")
 	clusterInstallCmd.Flags().String("chart-version", "", "Helm chart version (default: latest)")
 	clusterInstallCmd.Flags().BoolP("yes", "y", false, "Skip the confirmation prompt (required without a terminal)")
 	clusterInstallCmd.Flags().Bool("dry-run", false, "Show plan and exit without making any changes")
 	clusterInstallCmd.Flags().Bool("diff", false, "Force helm diff (error if helm-diff plugin is missing)")
 	clusterInstallCmd.Flags().Bool("no-diff", false, "Skip helm diff even if plugin is installed")
-	clusterInstallCmd.Flags().Bool("print-command", false, "Print equivalent helm command (token masked)")
+	clusterInstallCmd.Flags().Bool("print-command", false, "Print the equivalent helm command (contains no secrets)")
+	clusterInstallCmd.Flags().StringSlice("namespaces", nil, "Namespaces the agent may read, comma-separated (required), e.g. default,payments")
+	clusterInstallCmd.Flags().Bool("network-policy", true, "Restrict agent egress to the gateway and Kubernetes API (off by default for --env local)")
+	clusterInstallCmd.Flags().StringSlice("gateway-cidr", nil, "Gateway egress CIDRs for the NetworkPolicy (default: resolved from the gateway host)")
+	clusterInstallCmd.Flags().StringSlice("kubernetes-api-cidr", nil, "Kubernetes API CIDRs for the NetworkPolicy (default: read from default/kubernetes)")
 	clusterInstallCmd.Flags().Bool("json", false, "Deprecated: use --output json")
 	_ = clusterInstallCmd.Flags().MarkDeprecated("json", "use --output json")
 	_ = clusterInstallCmd.MarkFlagRequired("name")

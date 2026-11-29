@@ -24,6 +24,27 @@ type fakeAPI struct {
 	status      *api.AgentStatus
 	statusErr   error
 	revoked     []string
+
+	// unknownUntilRegistered makes GetAgentStatus report "not found" until
+	// RegisterAgent runs, like a brand-new cluster.
+	unknownUntilRegistered bool
+	registerErr            error
+	registeredWith         []string // registration tokens passed to RegisterAgent
+	deregistered           []string
+}
+
+func (f *fakeAPI) RegisterAgent(_ context.Context, token, clusterName, _ string) (*api.RegisteredAgent, error) {
+	f.registeredWith = append(f.registeredWith, token)
+	if f.registerErr != nil {
+		return nil, f.registerErr
+	}
+	f.unknownUntilRegistered = false
+	return &api.RegisteredAgent{AgentID: "agent-1", ClusterID: "cl_123", AgentToken: "agent-secret"}, nil
+}
+
+func (f *fakeAPI) DeregisterCluster(_ context.Context, name string) (*api.RemoveClusterResponse, error) {
+	f.deregistered = append(f.deregistered, name)
+	return &api.RemoveClusterResponse{Removed: true}, nil
 }
 
 func (f *fakeAPI) CreateRegistrationToken(_ context.Context, _ api.CreateTokenRequest) (*api.CreateTokenResponse, error) {
@@ -47,6 +68,9 @@ func (f *fakeAPI) RevokeRegistrationToken(_ context.Context, id string) error {
 
 func (f *fakeAPI) GetAgentStatus(_ context.Context, _ string) (*api.AgentStatus, error) {
 	f.statusCalls++
+	if f.unknownUntilRegistered {
+		return nil, api.ErrClusterNotFound
+	}
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
@@ -66,8 +90,33 @@ type fakeKube struct {
 	pingErr        error
 	permissionsErr error
 	waitErr        error
+	writeErr       error
 	contextName    string
 	pods           []kube.PodInfo
+	existing       kube.ExistingInstall
+	notReady       bool
+	noDeployment   bool
+	permsChecked   []kube.Permission
+	written        map[string]string // agent_id/agent_token written to the Secret
+	restarts       int
+}
+
+func (f *fakeKube) InspectAgentInstall(_ context.Context, _, _, _ string) (kube.ExistingInstall, error) {
+	return f.existing, nil
+}
+func (f *fakeKube) KubernetesAPICIDRs(_ context.Context) ([]string, error) {
+	return []string{"10.96.0.1/32"}, nil
+}
+func (f *fakeKube) WriteAgentCredentials(_ context.Context, _, _, id, token string) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	f.written = map[string]string{kube.AgentIDKey: id, kube.AgentTokenKey: token}
+	return nil
+}
+func (f *fakeKube) RestartDeployment(_ context.Context, _, _ string) error {
+	f.restarts++
+	return nil
 }
 
 func (f *fakeKube) ContextName() string {
@@ -78,13 +127,22 @@ func (f *fakeKube) ContextName() string {
 }
 func (f *fakeKube) Server() string { return "https://k8s.example.test" }
 
-func (f *fakeKube) Ping(_ context.Context) error             { return f.pingErr }
-func (f *fakeKube) CheckPermissions(_ context.Context) error { return f.permissionsErr }
+func (f *fakeKube) Ping(_ context.Context) error { return f.pingErr }
+func (f *fakeKube) CheckPermissions(_ context.Context, perms []kube.Permission) error {
+	f.permsChecked = perms
+	return f.permissionsErr
+}
 func (f *fakeKube) WaitForDeployment(_ context.Context, _, _ string, _ time.Duration) error {
 	return f.waitErr
 }
-func (f *fakeKube) GetDeploymentStatus(_ context.Context, _, _ string) (string, error) {
-	return "available", nil
+func (f *fakeKube) GetDeploymentStatus(_ context.Context, _, _ string) (string, bool, error) {
+	if f.noDeployment {
+		return "", false, errors.New(`deployments.apps "incidentflow-k8s-agent" not found`)
+	}
+	if f.notReady {
+		return "0/1 ready", false, nil
+	}
+	return "1/1 ready", true, nil
 }
 func (f *fakeKube) GetPodStatus(_ context.Context, _, _ string) ([]kube.PodInfo, error) {
 	return f.pods, nil
@@ -130,13 +188,14 @@ func baseOpts() Options {
 		ClusterName:    "test-cluster",
 		Namespace:      "test-ns",
 		PlatformURL:    "http://localhost:8000",
-		GatewayURL:     "ws://localhost:8001/ws",
+		GatewayURL:     "wss://gateway.example.test:8443/agents/ws",
 		ChartRef:       "oci://example.com/chart",
 		ChartVersion:   "1.0.0",
 		ReleaseName:    "test-release",
 		TimeoutSeconds: 30,
 		Yes:            true, // skip confirmation in most tests
 		NoDiff:         true,
+		Namespaces:     []string{"default"},
 		ConfigEnv:      "local",
 		ConfigAppURL:   "http://localhost:3001",
 	}
@@ -180,25 +239,30 @@ func TestApplyDefaults(t *testing.T) {
 	}
 }
 
-func TestDefaultResources(t *testing.T) {
-	rs := defaultResources("my-release", "my-ns")
-	if len(rs) == 0 {
-		t.Fatal("expected non-empty resource list")
+func TestPlanResourcesPerNamespaceAndExisting(t *testing.T) {
+	opts := baseOpts()
+	opts.Namespaces = []string{"default", "payments"}
+	rs := planResources(opts, kube.ExistingInstall{NamespaceExists: true}, true)
+	want := map[string]string{
+		"Namespace test-ns":                     "~",
+		"Role default/test-release":             "+",
+		"Role payments/test-release":            "+",
+		"RoleBinding payments/test-release":     "+",
+		"Secret incidentflow-agent-credentials": "+",
+		"NetworkPolicy test-release":            "+",
+		"Deployment test-release":               "+",
 	}
+	got := map[string]string{}
 	for _, r := range rs {
-		if r.Action == "" || r.Kind == "" || r.Name == "" {
-			t.Errorf("resource has empty field: %+v", r)
+		got[r.Kind+" "+r.Name] = r.Action
+	}
+	for k, act := range want {
+		if got[k] != act {
+			t.Errorf("%s: action %q, want %q (all: %v)", k, got[k], act, got)
 		}
 	}
-	// namespace entry must use the namespace value
-	found := false
-	for _, r := range rs {
-		if r.Kind == "Namespace" && r.Name == "my-ns" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("expected Namespace resource with name my-ns")
+	if _, ok := got["ClusterRole test-release"]; ok {
+		t.Error("the chart no longer creates a ClusterRole")
 	}
 }
 
@@ -389,7 +453,7 @@ func TestNonInteractiveWithoutYesRefuses(t *testing.T) {
 func TestDiagnoseFlagsWrongContext(t *testing.T) {
 	defer silentJSON()()
 	// Platform sees the cluster online, but this context has no release.
-	installer := newTestInstaller(&fakeAPI{}, &fakeKube{contextName: "staging"},
+	installer := newTestInstaller(&fakeAPI{}, &fakeKube{contextName: "staging", noDeployment: true},
 		&fakeHelm{statusErr: errors.New(`helm release "x" not found`)})
 
 	r, err := installer.Diagnose(context.Background(), DiagnosticsOptions{ClusterName: "prod"})
@@ -438,36 +502,258 @@ func TestDiagnoseUnregisteredCluster(t *testing.T) {
 	}
 }
 
-func TestRegistrationTokenNeverInHelmSetArgs(t *testing.T) {
+func TestInstallRegistersAgentAndWritesCredentials(t *testing.T) {
 	defer silentJSON()()
-	fAPI := &fakeAPI{}
+	fAPI := &fakeAPI{unknownUntilRegistered: true}
+	fKube := &fakeKube{}
 	fHelm := &fakeHelm{}
-	if _, err := newTestInstaller(fAPI, &fakeKube{}, fHelm).InstallCluster(context.Background(), baseOpts()); err != nil {
+	res, err := newTestInstaller(fAPI, fKube, fHelm).InstallCluster(context.Background(), baseOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fAPI.registeredWith) != 1 || fAPI.registeredWith[0] != "tok-secret" {
+		t.Fatalf("agent not registered with the one-time token: %v", fAPI.registeredWith)
+	}
+	if fKube.written[kube.AgentIDKey] != "agent-1" || fKube.written[kube.AgentTokenKey] != "agent-secret" {
+		t.Errorf("credentials not written to the Secret: %v", fKube.written)
+	}
+	if fKube.restarts != 1 {
+		t.Errorf("deployment restarts = %d, want 1", fKube.restarts)
+	}
+	if !res.Registered {
+		t.Error("result should report a new registration")
+	}
+}
+
+func TestNoSecretsInHelmValues(t *testing.T) {
+	defer silentJSON()()
+	fHelm := &fakeHelm{}
+	if _, err := newTestInstaller(&fakeAPI{unknownUntilRegistered: true}, &fakeKube{}, fHelm).
+		InstallCluster(context.Background(), baseOpts()); err != nil {
 		t.Fatal(err)
 	}
 	if len(fHelm.upgrades) != 1 {
 		t.Fatalf("got %d upgrades", len(fHelm.upgrades))
 	}
 	u := fHelm.upgrades[0]
-	for k, v := range u.Set {
-		if strings.Contains(v, "tok-secret") {
-			t.Errorf("registration token passed as --set %s (visible in the process list)", k)
+	dump := fmt.Sprintf("%v %v %v", u.Set, u.SecretSet, u.Values)
+	for _, secret := range []string{"tok-secret", "agent-secret"} {
+		if strings.Contains(dump, secret) {
+			t.Errorf("%s reached Helm (args, values or release history): %s", secret, dump)
 		}
 	}
-	if u.SecretSet["agent.registrationToken"] != "tok-secret" {
-		t.Errorf("registration token not passed as a secret value: %+v", u.SecretSet)
+	if _, ok := u.Values["registrationToken"]; ok {
+		t.Error("the chart rejects registrationToken; it must not be set")
+	}
+	if got := u.Values["namespaceAllowlist"]; fmt.Sprint(got) != "[default]" {
+		t.Errorf("namespaceAllowlist = %v", got)
 	}
 }
 
-func TestHelmFailureRevokesUnusedToken(t *testing.T) {
+func TestNamespacesRequired(t *testing.T) {
 	defer silentJSON()()
+	opts := baseOpts()
+	opts.Namespaces = nil
 	fAPI := &fakeAPI{}
+	_, err := newTestInstaller(fAPI, &fakeKube{}, &fakeHelm{}).InstallCluster(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "--namespaces") {
+		t.Fatalf("expected a --namespaces error, got %v", err)
+	}
+	if fAPI.tokenCalled {
+		t.Error("no token may be created without an allowlist")
+	}
+}
+
+func TestPermissionsCoverAllowlistedNamespaces(t *testing.T) {
+	defer silentJSON()()
+	opts := baseOpts()
+	opts.Namespaces = []string{"default,payments"}
+	opts.DryRun = true
+	k := &fakeKube{}
+	if _, err := newTestInstaller(&fakeAPI{}, k, &fakeHelm{}).InstallCluster(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range k.permsChecked {
+		if p.Resource == "roles" && p.Namespace == "payments" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no Role permission checked in payments: %+v", k.permsChecked)
+	}
+}
+
+func TestHelmFailureRollsBackNewRegistration(t *testing.T) {
+	defer silentJSON()()
+	fAPI := &fakeAPI{unknownUntilRegistered: true}
 	_, err := newTestInstaller(fAPI, &fakeKube{}, &fakeHelm{upgradeErr: errors.New("boom")}).
 		InstallCluster(context.Background(), baseOpts())
 	if err == nil {
 		t.Fatal("expected the helm error")
 	}
+	if len(fAPI.deregistered) != 1 || fAPI.deregistered[0] != "test-cluster" {
+		t.Errorf("new registration not rolled back: %v", fAPI.deregistered)
+	}
+}
+
+func TestHelmFailureKeepsPreexistingCluster(t *testing.T) {
+	defer silentJSON()()
+	fAPI := &fakeAPI{} // cluster already registered
+	_, err := newTestInstaller(fAPI, &fakeKube{}, &fakeHelm{upgradeErr: errors.New("boom")}).
+		InstallCluster(context.Background(), baseOpts())
+	if err == nil {
+		t.Fatal("expected the helm error")
+	}
+	if len(fAPI.deregistered) != 0 {
+		t.Errorf("a cluster registered before the run must not be deregistered: %v", fAPI.deregistered)
+	}
+}
+
+func TestRegisterFailureRevokesToken(t *testing.T) {
+	defer silentJSON()()
+	fAPI := &fakeAPI{unknownUntilRegistered: true, registerErr: errors.New("401")}
+	fHelm := &fakeHelm{}
+	if _, err := newTestInstaller(fAPI, &fakeKube{}, fHelm).InstallCluster(context.Background(), baseOpts()); err == nil {
+		t.Fatal("expected the register error")
+	}
 	if len(fAPI.revoked) != 1 || fAPI.revoked[0] != "tok-id" {
-		t.Errorf("unused registration token not revoked: %v", fAPI.revoked)
+		t.Errorf("unused token not revoked: %v", fAPI.revoked)
+	}
+	if len(fHelm.upgrades) != 0 {
+		t.Error("helm must not run without credentials")
+	}
+}
+
+func TestExistingCredentialsAreKept(t *testing.T) {
+	defer silentJSON()()
+	fAPI := &fakeAPI{}
+	fKube := &fakeKube{existing: kube.ExistingInstall{
+		NamespaceExists: true, DeploymentExists: true, HelmRelease: "test-release", HasCredentials: true,
+	}}
+	res, err := newTestInstaller(fAPI, fKube, &fakeHelm{}).InstallCluster(context.Background(), baseOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fAPI.tokenCalled || len(fAPI.registeredWith) != 0 || fKube.written != nil {
+		t.Error("an upgrade with working credentials must not issue a token or re-register")
+	}
+	if res.Registered {
+		t.Error("result must report that credentials were kept")
+	}
+}
+
+func TestArgoCDManagedInstallIsRefused(t *testing.T) {
+	defer silentJSON()()
+	fAPI := &fakeAPI{}
+	fHelm := &fakeHelm{}
+	fKube := &fakeKube{existing: kube.ExistingInstall{
+		NamespaceExists: true, DeploymentExists: true, HelmRelease: "test-release", ArgoCDInstance: "agent-app",
+	}}
+	_, err := newTestInstaller(fAPI, fKube, fHelm).InstallCluster(context.Background(), baseOpts())
+	if err == nil || !strings.Contains(err.Error(), "Argo CD application agent-app") {
+		t.Fatalf("expected a refusal naming the Argo CD application, got %v", err)
+	}
+	if fAPI.tokenCalled || len(fHelm.upgrades) != 0 {
+		t.Error("nothing may change when another tool owns the agent")
+	}
+}
+
+func TestNetworkPolicyRejectsNon443Gateway(t *testing.T) {
+	defer silentJSON()()
+	opts := baseOpts()
+	opts.NetworkPolicy = true // gateway is on :8443
+	fAPI := &fakeAPI{}
+	_, err := newTestInstaller(fAPI, &fakeKube{}, &fakeHelm{}).InstallCluster(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "port 443") {
+		t.Fatalf("expected a port 443 error, got %v", err)
+	}
+	if fAPI.tokenCalled {
+		t.Error("no token may be created")
+	}
+}
+
+func TestNetworkPolicyCIDRsDetected(t *testing.T) {
+	defer silentJSON()()
+	opts := baseOpts()
+	opts.NetworkPolicy = true
+	opts.GatewayURL = "wss://gateway.example.test/agent-gateway/agents/ws"
+	fHelm := &fakeHelm{}
+	in := newTestInstaller(&fakeAPI{unknownUntilRegistered: true}, &fakeKube{}, fHelm)
+	in.HostCIDRs = func(_ context.Context, host string) ([]string, error) {
+		if host != "gateway.example.test" {
+			t.Errorf("resolved %q", host)
+		}
+		return []string{"203.0.113.7/32"}, nil
+	}
+	if _, err := in.InstallCluster(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	np := fHelm.upgrades[0].Values["networkPolicy"].(map[string]any)
+	if np["enabled"] != true || fmt.Sprint(np["gatewayCIDRs"]) != "[203.0.113.7/32]" ||
+		fmt.Sprint(np["kubernetesAPICIDRs"]) != "[10.96.0.1/32]" {
+		t.Errorf("networkPolicy values = %v", np)
+	}
+}
+
+func TestDiagnoseNotReadyDeploymentIsNotOK(t *testing.T) {
+	defer silentJSON()()
+	k := &fakeKube{notReady: true, pods: []kube.PodInfo{{Name: "a", Phase: "Running"}}}
+	r, err := newTestInstaller(&fakeAPI{}, k, &fakeHelm{}).
+		Diagnose(context.Background(), DiagnosticsOptions{ClusterName: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Deployment.OK || r.Healthy {
+		t.Errorf("0/1 ready must fail the deployment check: %+v", r.Deployment)
+	}
+}
+
+func TestDiagnoseArgoCDManagedIsNotWrongContext(t *testing.T) {
+	defer silentJSON()()
+	k := &fakeKube{
+		pods:     []kube.PodInfo{{Name: "a", Phase: "Running", Ready: true}},
+		existing: kube.ExistingInstall{DeploymentExists: true, HelmRelease: "incidentflow-k8s-agent", ArgoCDInstance: "agent-app"},
+	}
+	r, err := newTestInstaller(&fakeAPI{}, k, &fakeHelm{statusErr: errors.New("not found")}).
+		Diagnose(context.Background(), DiagnosticsOptions{ClusterName: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ContextMismatch {
+		t.Error("an Argo CD install in this context is not a wrong context")
+	}
+	if r.ManagedBy != "argocd:agent-app" || !r.Healthy {
+		t.Errorf("ManagedBy=%q Healthy=%t findings=%v", r.ManagedBy, r.Healthy, r.Findings)
+	}
+}
+
+func TestDiagnoseStaleHeartbeat(t *testing.T) {
+	defer silentJSON()()
+	fAPI := &fakeAPI{status: &api.AgentStatus{
+		ClusterName: "prod", Status: "online", Connected: true, LastHeartbeat: time.Now().Add(-2 * time.Hour),
+	}}
+	k := &fakeKube{pods: []kube.PodInfo{{Name: "a", Phase: "Running", Ready: true}}}
+	r, err := newTestInstaller(fAPI, k, &fakeHelm{}).
+		Diagnose(context.Background(), DiagnosticsOptions{ClusterName: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.StaleHeartbeat || r.Platform.OK || r.Healthy {
+		t.Errorf("a 2h-old heartbeat must not count as online: %+v", r.Platform)
+	}
+}
+
+func TestPlaintextGatewayRefusedBeforeToken(t *testing.T) {
+	defer silentJSON()()
+	opts := baseOpts()
+	opts.GatewayURL = "ws://host.docker.internal:8002/agent-gateway/agents/ws"
+	fAPI := &fakeAPI{}
+	_, err := newTestInstaller(fAPI, &fakeKube{}, &fakeHelm{}).InstallCluster(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "wss://") {
+		t.Fatalf("expected a wss:// error, got %v", err)
+	}
+	if fAPI.tokenCalled {
+		t.Error("no token may be created for a gateway the agent will refuse")
 	}
 }

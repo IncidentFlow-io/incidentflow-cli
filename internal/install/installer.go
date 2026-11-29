@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,8 @@ import (
 type APIClient interface {
 	CreateRegistrationToken(ctx context.Context, req api.CreateTokenRequest) (*api.CreateTokenResponse, error)
 	RevokeRegistrationToken(ctx context.Context, tokenID string) error
+	RegisterAgent(ctx context.Context, registrationToken, clusterName, agentVersion string) (*api.RegisteredAgent, error)
+	DeregisterCluster(ctx context.Context, clusterName string) (*api.RemoveClusterResponse, error)
 	GetAgentStatus(ctx context.Context, clusterName string) (*api.AgentStatus, error)
 }
 
@@ -27,9 +30,13 @@ type KubeClient interface {
 	ContextName() string
 	Server() string
 	Ping(ctx context.Context) error
-	CheckPermissions(ctx context.Context) error
+	CheckPermissions(ctx context.Context, perms []kube.Permission) error
+	InspectAgentInstall(ctx context.Context, namespace, deployment, credentialsSecret string) (kube.ExistingInstall, error)
+	KubernetesAPICIDRs(ctx context.Context) ([]string, error)
+	WriteAgentCredentials(ctx context.Context, namespace, name, agentID, token string) error
+	RestartDeployment(ctx context.Context, namespace, name string) error
 	WaitForDeployment(ctx context.Context, namespace, name string, timeout time.Duration) error
-	GetDeploymentStatus(ctx context.Context, namespace, name string) (string, error)
+	GetDeploymentStatus(ctx context.Context, namespace, name string) (string, bool, error)
 	GetPodStatus(ctx context.Context, namespace, labelSelector string) ([]kube.PodInfo, error)
 	GetEvents(ctx context.Context, namespace string) ([]kube.EventInfo, error)
 }
@@ -50,17 +57,26 @@ type Installer struct {
 	Kube  KubeClient
 	Helm  HelmClientIface
 	Stdin io.Reader // answers the confirmation prompt; nil means os.Stdin on a terminal
+
+	// HostCIDRs resolves the gateway host for the NetworkPolicy. nil means
+	// kube.HostCIDRs (DNS); tests replace it.
+	HostCIDRs func(ctx context.Context, host string) ([]string, error)
 }
 
 // InstallCluster is the single source of truth for agent installation.
 // Used by both the CLI and the MCP tool.
+//
+// The agent chart gives the agent read-only access to its credentials Secret,
+// so the installer registers the agent itself: it exchanges a one-time
+// registration token for agent_id/agent_token and writes them into that
+// Secret. The token never reaches Kubernetes, Helm values or release history.
 //
 // Phases:
 //
 //	A — Preflight checks (always run, read-only)
 //	B — Installation plan + optional helm diff (always run, read-only)
 //	C — Confirmation prompt (skipped when opts.Yes or opts.DryRun)
-//	D — Mutations: token creation, helm upgrade, rollout wait
+//	D — Mutations: register, helm upgrade, write credentials, rollout, wait
 func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, error) {
 	opts.applyDefaults()
 
@@ -68,8 +84,19 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		return nil, fmt.Errorf("--name is required")
 	}
 	if opts.GatewayURL == "" {
-		return nil, fmt.Errorf("no agent gateway URL for environment %q: pass --gateway-url", opts.ConfigEnv)
+		return nil, fmt.Errorf("no agent gateway URL for environment %q: pass --gateway-url wss://<host>/agent-gateway/agents/ws, "+
+			"or log in to an environment with a gateway (incidentflow login --env dev)", opts.ConfigEnv)
 	}
+	// The agent refuses plaintext WebSockets because it sends its token over
+	// them; fail here instead of leaving a crash-looping pod behind.
+	if gw, err := url.Parse(opts.GatewayURL); err != nil || gw.Scheme != "wss" || gw.Host == "" {
+		return nil, fmt.Errorf("gateway URL %q must be an absolute wss:// URL: the agent refuses plaintext WebSockets", opts.GatewayURL)
+	}
+	namespaces, err := normalizeNamespaces(opts.Namespaces)
+	if err != nil {
+		return nil, err
+	}
+	opts.Namespaces = namespaces
 
 	output.Header("Installing IncidentFlow Agent")
 
@@ -92,7 +119,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	}
 	output.Done("helm_detected", fmt.Sprintf("Helm detected: %s", helmVer), output.Fields{"helm_version": helmVer})
 
-	if err := i.Kube.CheckPermissions(ctx); err != nil {
+	if err := i.Kube.CheckPermissions(ctx, kube.RequiredPermissions(opts.Namespace, opts.Namespaces)); err != nil {
 		return nil, err
 	}
 	output.Done("kube_permissions_verified", "Permissions verified", nil)
@@ -101,6 +128,16 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		return nil, err
 	}
 	output.Done("helm_chart_found", "Helm chart found", output.Fields{"chart": opts.ChartRef, "chart_version": opts.ChartVersion})
+
+	existing, err := i.Kube.InspectAgentInstall(ctx, opts.Namespace, opts.ReleaseName, CredentialsSecretName)
+	if err != nil {
+		return nil, fmt.Errorf("inspecting namespace %s: %w", opts.Namespace, err)
+	}
+
+	np, err := i.networkPolicy(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
 
 	// ── Phase B: Plan ───────────────────────────────────────────────────────
 
@@ -113,7 +150,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		Environment: EnvironmentInfo{
 			Env:    opts.ConfigEnv,
 			AppURL: opts.ConfigAppURL,
-			APIURL: opts.PlatformURL,
+			APIURL: opts.ConfigAPIURL,
 		},
 		Kubernetes: KubernetesInfo{
 			Context:   kubeCtx,
@@ -122,13 +159,38 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 			Release:   opts.ReleaseName,
 		},
 		Agent: AgentInfo{
-			ClusterName: opts.ClusterName,
-			ChartRef:    opts.ChartRef,
-			Version:     version,
-			PlatformURL: opts.PlatformURL,
-			GatewayURL:  opts.GatewayURL,
+			ClusterName:   opts.ClusterName,
+			ChartRef:      opts.ChartRef,
+			Version:       version,
+			PlatformURL:   opts.PlatformURL,
+			GatewayURL:    opts.GatewayURL,
+			Namespaces:    opts.Namespaces,
+			NetworkPolicy: np,
 		},
-		Resources: defaultResources(opts.ReleaseName, opts.Namespace),
+		Existing:  existing,
+		Resources: planResources(opts, existing, np.Enabled),
+	}
+	keepCredentials := existing.HasCredentials && !existing.ManagedByOtherTool(opts.ReleaseName)
+	switch {
+	case existing.ManagedByOtherTool(opts.ReleaseName):
+		owner := "Helm release " + existing.HelmRelease
+		if existing.ArgoCDInstance != "" {
+			owner = "Argo CD application " + existing.ArgoCDInstance
+		} else if existing.HelmRelease == "" {
+			owner = "a tool other than Helm"
+		}
+		plan.Blockers = append(plan.Blockers, fmt.Sprintf(
+			"Deployment %s/%s already exists and is managed by %s. Installing here would fight that owner: "+
+				"remove it first, or install into another namespace with --namespace.",
+			opts.Namespace, opts.ReleaseName, owner))
+	case keepCredentials:
+		plan.Notes = append(plan.Notes,
+			"Existing agent credentials are kept: no registration token is issued and the cluster is not re-registered.")
+	default:
+		plan.Notes = append(plan.Notes,
+			"A one-time registration token is issued and exchanged for agent credentials by this CLI. "+
+				"The token never reaches Kubernetes or Helm; agent_id and agent_token are written to Secret "+
+				opts.Namespace+"/"+CredentialsSecretName+".")
 	}
 
 	if output.Text() {
@@ -138,10 +200,10 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		"cluster_name": opts.ClusterName, "kube_context": kubeCtx, "server": plan.Kubernetes.Server,
 		"namespace": opts.Namespace, "release": opts.ReleaseName, "chart": opts.ChartRef,
 		"chart_version": version, "platform_url": opts.PlatformURL, "gateway_url": opts.GatewayURL,
-		"environment": opts.ConfigEnv, "dry_run": opts.DryRun,
+		"environment": opts.ConfigEnv, "dry_run": opts.DryRun, "allowed_namespaces": opts.Namespaces,
+		"network_policy": np.Enabled,
 	})
 
-	// Helm diff — uses a placeholder token so no real token is ever created here.
 	if opts.ForceDiff && !i.Helm.HasDiffPlugin() {
 		return nil, fmt.Errorf(
 			"helm-diff plugin is not installed.\n\n" +
@@ -149,47 +211,47 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		)
 	}
 
-	plan.HelmDiffAvailable = i.Helm.HasDiffPlugin()
-	showDiff := !opts.NoDiff
+	helmOpts := helm.InstallOptions{
+		ReleaseName: opts.ReleaseName,
+		ChartRef:    opts.ChartRef,
+		Version:     opts.ChartVersion,
+		Namespace:   opts.Namespace,
+		Wait:        false, // we handle waiting ourselves below
+		Values:      chartValues(opts, np),
+	}
 
-	if showDiff {
+	plan.HelmDiffAvailable = i.Helm.HasDiffPlugin()
+	if !opts.NoDiff {
 		if plan.HelmDiffAvailable {
-			diffOpts := helm.InstallOptions{
-				ReleaseName: opts.ReleaseName,
-				ChartRef:    opts.ChartRef,
-				Version:     opts.ChartVersion,
-				Namespace:   opts.Namespace,
-				Set: map[string]string{
-					"agent.clusterName":       opts.ClusterName,
-					"agent.platformUrl":       opts.PlatformURL,
-					"agent.gatewayUrl":        opts.GatewayURL,
-					"agent.registrationToken": "***PLACEHOLDER***",
-				},
-			}
-			if diffOut, err := i.Helm.Diff(ctx, diffOpts); err == nil {
+			// The values carry no secrets, so the diff can use them as they are.
+			if diffOut, err := i.Helm.Diff(ctx, helmOpts); err == nil {
 				plan.HelmDiff = diffOut
 			} else {
 				output.Warn(fmt.Sprintf("helm diff failed: %s", err))
 			}
 		}
-
 		if output.Text() {
 			plan.PrintDiff()
 		}
 	}
 
-	// Print equivalent helm command with token masked.
 	if opts.PrintCommand && output.Text() {
-		printHelmCommand(opts, kubeCtx)
+		printHelmCommand(opts, kubeCtx, np)
 	}
 
-	// Dry run: output plan and exit before any mutations.
 	if opts.DryRun {
-		output.Done("install_dry_run_completed", "Dry run complete. No resources were created or modified.", nil)
+		if len(plan.Blockers) > 0 {
+			output.Warn("Dry run complete, but installation would be refused: see the plan above.")
+		} else {
+			output.Done("install_dry_run_completed", "Dry run complete. No resources were created or modified.", nil)
+		}
 		if output.IsJSON() {
 			return nil, output.JSON(plan)
 		}
 		return nil, nil
+	}
+	if len(plan.Blockers) > 0 {
+		return nil, fmt.Errorf("installation refused:\n  %s", strings.Join(plan.Blockers, "\n  "))
 	}
 
 	// ── Phase C: Confirmation ───────────────────────────────────────────────
@@ -218,53 +280,82 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 
 	// ── Phase D: Mutations ──────────────────────────────────────────────────
 
-	tokenResp, err := i.API.CreateRegistrationToken(ctx, api.CreateTokenRequest{
-		ClusterName: opts.ClusterName,
-		Name:        opts.DisplayName,
-	})
-	if err != nil {
-		return nil, err
-	}
-	output.RegisterSecret(tokenResp.RegistrationToken)
-	output.Done("registration_token_created", "Registration token created",
-		output.Fields{"token_id": tokenResp.TokenItem.ID, "cluster_name": opts.ClusterName})
+	var (
+		registered *api.RegisteredAgent
+		tokenID    string
+		// rollback undoes a registration this run created, so a failed
+		// install never leaves live agent credentials behind.
+		rollback = func(string) {}
+	)
+	if !keepCredentials {
+		_, statusErr := i.API.GetAgentStatus(ctx, opts.ClusterName)
+		clusterExisted := statusErr == nil
 
-	helmOpts := helm.InstallOptions{
-		ReleaseName: opts.ReleaseName,
-		ChartRef:    opts.ChartRef,
-		Version:     opts.ChartVersion,
-		Namespace:   opts.Namespace,
-		Wait:        false, // we handle waiting ourselves below
-		Set: map[string]string{
-			"agent.clusterName": opts.ClusterName,
-			"agent.platformUrl": opts.PlatformURL,
-			"agent.gatewayUrl":  opts.GatewayURL,
-		},
-		// Never on the helm command line: other local users can read it.
-		SecretSet: map[string]string{
-			"agent.registrationToken": tokenResp.RegistrationToken,
-		},
+		tokenResp, err := i.API.CreateRegistrationToken(ctx, api.CreateTokenRequest{
+			ClusterName: opts.ClusterName,
+			Name:        opts.DisplayName,
+		})
+		if err != nil {
+			return nil, err
+		}
+		tokenID = tokenResp.TokenItem.ID
+		output.RegisterSecret(tokenResp.RegistrationToken)
+		output.Done("registration_token_created", "Registration token created",
+			output.Fields{"token_id": tokenID, "cluster_name": opts.ClusterName})
+
+		registered, err = i.API.RegisterAgent(ctx, tokenResp.RegistrationToken, opts.ClusterName, opts.InstallerVersion)
+		if err != nil {
+			i.revokeToken(ctx, tokenID)
+			return nil, err
+		}
+		output.RegisterSecret(registered.AgentToken)
+		output.Done("agent_registered", "Agent registered",
+			output.Fields{"cluster_name": opts.ClusterName, "cluster_id": registered.ClusterID, "agent_id": registered.AgentID})
+
+		rollback = func(reason string) {
+			if clusterExisted {
+				output.Warn(fmt.Sprintf("Install failed (%s). Cluster %q was registered before this run and is left registered; "+
+					"its new agent credentials stay valid until you run:\n  incidentflow cluster deregister --name %s",
+					reason, opts.ClusterName, opts.ClusterName))
+				return
+			}
+			if _, derr := i.API.DeregisterCluster(ctx, opts.ClusterName); derr != nil {
+				output.Warn(fmt.Sprintf("Could not roll back the registration of %q: %s\nRun:\n  incidentflow cluster deregister --name %s",
+					opts.ClusterName, derr, opts.ClusterName))
+				return
+			}
+			output.Done("registration_rolled_back", "Registration rolled back: agent credentials revoked",
+				output.Fields{"cluster_name": opts.ClusterName})
+		}
 	}
 
 	if err := i.Helm.Upgrade(ctx, helmOpts); err != nil {
-		// The token was never delivered to an agent; do not leave it usable.
-		if rerr := i.API.RevokeRegistrationToken(ctx, tokenResp.TokenItem.ID); rerr != nil {
-			output.Warn(fmt.Sprintf("Could not revoke the unused registration token %s: %s", tokenResp.TokenItem.ID, rerr))
-		} else {
-			output.Done("registration_token_revoked", "Unused registration token revoked",
-				output.Fields{"token_id": tokenResp.TokenItem.ID})
-		}
+		rollback("helm upgrade failed")
 		return nil, err
 	}
 	output.Done("helm_release_installed", "Helm release installed",
 		output.Fields{"release": opts.ReleaseName, "namespace": opts.Namespace, "kube_context": kubeCtx})
 
+	if registered != nil {
+		if err := i.Kube.WriteAgentCredentials(ctx, opts.Namespace, CredentialsSecretName, registered.AgentID, registered.AgentToken); err != nil {
+			rollback("writing credentials failed")
+			return nil, err
+		}
+		output.Done("agent_credentials_written", "Agent credentials stored in Secret "+opts.Namespace+"/"+CredentialsSecretName,
+			output.Fields{"namespace": opts.Namespace, "secret": CredentialsSecretName})
+		// A pod started by Helm before the credentials existed exits and backs
+		// off; restart it so it reads them now.
+		if err := i.Kube.RestartDeployment(ctx, opts.Namespace, opts.ReleaseName); err != nil {
+			output.Warn(err.Error())
+		}
+	}
+
 	timeout := time.Duration(opts.TimeoutSeconds) * time.Second
 
 	if err := i.Kube.WaitForDeployment(ctx, opts.Namespace, opts.ReleaseName, timeout); err != nil {
 		return nil, fmt.Errorf(
-			"agent was installed but deployment did not become ready.\n\nRun:\n  incidentflow cluster diagnose --name %s",
-			opts.ClusterName,
+			"agent was installed but deployment did not become ready.\n\nRun:\n  incidentflow cluster diagnose --name %s --context %s",
+			opts.ClusterName, kubeCtx,
 		)
 	}
 	output.Done("deployment_available", "Deployment available",
@@ -273,11 +364,11 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	agentStatus, err := i.pollUntilOnline(ctx, opts.ClusterName, timeout)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"agent was installed but did not become Online.\n\nRun:\n  incidentflow cluster diagnose --name %s",
-			opts.ClusterName,
+			"agent was installed but did not become Online.\n\nRun:\n  incidentflow cluster diagnose --name %s --context %s",
+			opts.ClusterName, kubeCtx,
 		)
 	}
-	output.Done("cluster_online", fmt.Sprintf("Agent registered, heartbeat received\n\nCluster %s is Online.", opts.ClusterName),
+	output.Done("cluster_online", fmt.Sprintf("Agent connected, heartbeat received\n\nCluster %s is Online.", opts.ClusterName),
 		output.Fields{"cluster_name": opts.ClusterName, "cluster_id": agentStatus.ClusterID, "agent_version": agentStatus.AgentVersion})
 
 	return &Result{
@@ -286,12 +377,111 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		KubeContext:   kubeCtx,
 		Namespace:     opts.Namespace,
 		ReleaseName:   opts.ReleaseName,
-		TokenID:       tokenResp.TokenItem.ID,
+		TokenID:       tokenID,
+		Registered:    registered != nil,
 		Connected:     true,
 		LastHeartbeat: agentStatus.LastHeartbeat.Format(time.RFC3339),
 		AgentVersion:  agentStatus.AgentVersion,
 		Status:        agentStatus.Status,
 	}, nil
+}
+
+func (i *Installer) revokeToken(ctx context.Context, tokenID string) {
+	if rerr := i.API.RevokeRegistrationToken(ctx, tokenID); rerr != nil {
+		output.Warn(fmt.Sprintf("Could not revoke the unused registration token %s: %s", tokenID, rerr))
+		return
+	}
+	output.Done("registration_token_revoked", "Unused registration token revoked", output.Fields{"token_id": tokenID})
+}
+
+// NetworkPolicyPlan is the egress policy the chart will render.
+type NetworkPolicyPlan struct {
+	Enabled            bool     `json:"enabled"`
+	GatewayCIDRs       []string `json:"gateway_cidrs,omitempty"`
+	KubernetesAPICIDRs []string `json:"kubernetes_api_cidrs,omitempty"`
+}
+
+// networkPolicy fills in the CIDRs the chart requires. The chart allows the
+// gateway only on TCP 443, so a gateway on another port cannot work with it.
+func (i *Installer) networkPolicy(ctx context.Context, opts Options) (NetworkPolicyPlan, error) {
+	if !opts.NetworkPolicy {
+		return NetworkPolicyPlan{}, nil
+	}
+	u, err := url.Parse(opts.GatewayURL)
+	if err != nil || u.Hostname() == "" {
+		return NetworkPolicyPlan{}, fmt.Errorf("invalid gateway URL %q", opts.GatewayURL)
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"wss": "443", "https": "443", "ws": "80", "http": "80"}[u.Scheme]
+	}
+	if port != "443" {
+		return NetworkPolicyPlan{}, fmt.Errorf(
+			"the agent NetworkPolicy allows the gateway only on port 443, but %s uses port %s.\n"+
+				"Use a gateway on 443, or pass --network-policy=false (local and test clusters only)",
+			opts.GatewayURL, port)
+	}
+	np := NetworkPolicyPlan{Enabled: true, GatewayCIDRs: opts.GatewayCIDRs, KubernetesAPICIDRs: opts.KubernetesAPICIDRs}
+	if len(np.GatewayCIDRs) == 0 {
+		resolve := i.HostCIDRs
+		if resolve == nil {
+			resolve = kube.HostCIDRs
+		}
+		cidrs, err := resolve(ctx, u.Hostname())
+		if err != nil || len(cidrs) == 0 {
+			return NetworkPolicyPlan{}, fmt.Errorf("could not resolve the gateway host for the NetworkPolicy (%v).\n"+
+				"Pass --gateway-cidr with the gateway's egress addresses", err)
+		}
+		np.GatewayCIDRs = cidrs
+	}
+	if len(np.KubernetesAPICIDRs) == 0 {
+		cidrs, err := i.Kube.KubernetesAPICIDRs(ctx)
+		if err != nil || len(cidrs) == 0 {
+			return NetworkPolicyPlan{}, fmt.Errorf("could not detect the Kubernetes API addresses for the NetworkPolicy (%v).\n"+
+				"Pass --kubernetes-api-cidr", err)
+		}
+		np.KubernetesAPICIDRs = cidrs
+	}
+	return np, nil
+}
+
+// chartValues is the values document for the agent chart. It contains no
+// secrets: credentials are written to the Secret after registration.
+func chartValues(opts Options, np NetworkPolicyPlan) map[string]any {
+	netpol := map[string]any{"enabled": np.Enabled}
+	if np.Enabled {
+		netpol["gatewayCIDRs"] = np.GatewayCIDRs
+		netpol["kubernetesAPICIDRs"] = np.KubernetesAPICIDRs
+	}
+	return map[string]any{
+		"clusterName":           opts.ClusterName,
+		"credentialsSecretName": CredentialsSecretName,
+		"namespaceAllowlist":    opts.Namespaces,
+		"networkPolicy":         netpol,
+		"agent": map[string]any{
+			"platformUrl": opts.PlatformURL,
+			"gatewayUrl":  opts.GatewayURL,
+		},
+	}
+}
+
+func normalizeNamespaces(in []string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range in {
+		for _, ns := range strings.Split(raw, ",") {
+			ns = strings.TrimSpace(ns)
+			if ns == "" || seen[ns] {
+				continue
+			}
+			seen[ns] = true
+			out = append(out, ns)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--namespaces is required: list the namespaces the agent may read, e.g. --namespaces default,payments")
+	}
+	return out, nil
 }
 
 func promptConfirm(r io.Reader, prompt string) (bool, error) {
@@ -307,12 +497,13 @@ func promptConfirm(r io.Reader, prompt string) (bool, error) {
 	return false, nil
 }
 
-// printHelmCommand prints the equivalent helm command with the token masked.
-// Never prints real tokens.
-func printHelmCommand(opts Options, kubeCtx string) {
+// printHelmCommand prints the Helm command the installer runs. It carries no
+// secrets: the agent credentials are written to a Secret after registration.
+func printHelmCommand(opts Options, kubeCtx string, np NetworkPolicyPlan) {
 	w := output.Err()
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Equivalent Helm command:")
+	fmt.Fprintln(w, "Equivalent Helm command (no secrets; the CLI registers the agent and then")
+	fmt.Fprintf(w, "writes agent_id and agent_token to Secret %s/%s):\n", opts.Namespace, CredentialsSecretName)
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "  helm upgrade --install %s %s \\\n", opts.ReleaseName, opts.ChartRef)
 	if kubeCtx != "" {
@@ -323,10 +514,17 @@ func printHelmCommand(opts Options, kubeCtx string) {
 	if opts.ChartVersion != "" && opts.ChartVersion != "latest" {
 		fmt.Fprintf(w, "    --version %s \\\n", opts.ChartVersion)
 	}
-	fmt.Fprintf(w, "    --set agent.clusterName=%s \\\n", opts.ClusterName)
+	fmt.Fprintf(w, "    --set-string clusterName=%s \\\n", opts.ClusterName)
+	fmt.Fprintf(w, "    --set credentialsSecretName=%s \\\n", CredentialsSecretName)
+	fmt.Fprintf(w, "    --set 'namespaceAllowlist={%s}' \\\n", strings.Join(opts.Namespaces, ","))
 	fmt.Fprintf(w, "    --set agent.platformUrl=%s \\\n", opts.PlatformURL)
 	fmt.Fprintf(w, "    --set agent.gatewayUrl=%s \\\n", opts.GatewayURL)
-	fmt.Fprintf(w, "    --set agent.registrationToken=<TOKEN_MASKED>\n")
+	if np.Enabled {
+		fmt.Fprintf(w, "    --set 'networkPolicy.gatewayCIDRs={%s}' \\\n", strings.Join(np.GatewayCIDRs, ","))
+		fmt.Fprintf(w, "    --set 'networkPolicy.kubernetesAPICIDRs={%s}'\n", strings.Join(np.KubernetesAPICIDRs, ","))
+	} else {
+		fmt.Fprintf(w, "    --set networkPolicy.enabled=false\n")
+	}
 	fmt.Fprintln(w)
 }
 

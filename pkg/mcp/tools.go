@@ -83,6 +83,10 @@ type installClusterParams struct {
 	Namespace    string `json:"namespace"`
 	ChartVersion string `json:"chart_version"`
 	DryRun       bool   `json:"dry_run"`
+	// AllowedNamespaces is the chart's namespaceAllowlist (required).
+	AllowedNamespaces []string `json:"allowed_namespaces"`
+	// NetworkPolicy defaults to true, except for the local environment.
+	NetworkPolicy *bool `json:"network_policy"`
 }
 
 func installCluster(cfg *config.Config) ToolHandler {
@@ -100,17 +104,25 @@ func installCluster(cfg *config.Config) ToolHandler {
 			return nil, err
 		}
 
+		networkPolicy := cfg.Env != config.EnvLocal
+		if p.NetworkPolicy != nil {
+			networkPolicy = *p.NetworkPolicy
+		}
 		return installer.InstallCluster(ctx, install.Options{
-			ClusterName:  p.ClusterName,
-			DisplayName:  p.DisplayName,
-			Namespace:    p.Namespace,
-			ChartVersion: p.ChartVersion,
-			PlatformURL:  cfg.APIURL,
-			DryRun:       p.DryRun,
-			NoDiff:       true,
-			ConfigEnv:    cfg.Env,
-			ConfigAppURL: cfg.AppURL,
-			Yes:          true, // caller must obtain user approval first
+			ClusterName:   p.ClusterName,
+			DisplayName:   p.DisplayName,
+			Namespace:     p.Namespace,
+			ChartVersion:  p.ChartVersion,
+			PlatformURL:   config.AgentAPIURL(cfg.Env, cfg.APIURL),
+			GatewayURL:    config.GatewayURL(cfg.Env),
+			Namespaces:    p.AllowedNamespaces,
+			NetworkPolicy: networkPolicy,
+			DryRun:        p.DryRun,
+			NoDiff:        true,
+			ConfigEnv:     cfg.Env,
+			ConfigAppURL:  cfg.AppURL,
+			ConfigAPIURL:  cfg.APIURL,
+			Yes:           true, // caller must obtain user approval first
 		})
 	}
 }
@@ -193,14 +205,20 @@ func uninstallCluster(cfg *config.Config) ToolHandler {
 			return nil, err
 		}
 
-		if err := helmClient.Uninstall(ctx, config.DefaultRelease, namespace); err != nil {
-			return nil, err
+		// A missing release is already uninstalled; still deregister below.
+		removed := false
+		if _, statusErr := helmClient.Status(ctx, config.DefaultRelease, namespace); statusErr == nil {
+			if err := helmClient.Uninstall(ctx, config.DefaultRelease, namespace); err != nil {
+				return nil, err
+			}
+			removed = true
 		}
 
 		result := map[string]any{
 			"cluster_name":         p.ClusterName,
 			"kube_context":         kubeClient.ContextName(),
-			"helm_release_removed": true,
+			"helm_release_removed": removed,
+			"helm_release_absent":  !removed,
 			"deregistered":         false,
 		}
 
@@ -208,7 +226,7 @@ func uninstallCluster(cfg *config.Config) ToolHandler {
 			resp, err := apiClient.DeregisterCluster(ctx, p.ClusterName)
 			if err != nil {
 				// Report the partial state instead of hiding it.
-				return result, fmt.Errorf("helm release removed, but the cluster is still registered: %w", err)
+				return result, fmt.Errorf("the cluster is still registered in IncidentFlow: %w", err)
 			}
 			result["deregistered"] = resp.Removed
 		}

@@ -16,6 +16,20 @@ type Options struct {
 	ReleaseName    string
 	TimeoutSeconds int
 
+	// Namespaces is the chart's namespaceAllowlist: the only namespaces the
+	// agent may read. The chart rejects an empty list.
+	Namespaces []string
+
+	// NetworkPolicy enables the chart's default-deny egress policy. The CIDR
+	// lists are detected when empty: the gateway host is resolved and the
+	// in-cluster API endpoints are read from default/kubernetes.
+	NetworkPolicy      bool
+	GatewayCIDRs       []string
+	KubernetesAPICIDRs []string
+
+	// InstallerVersion is reported to the platform as the registering client.
+	InstallerVersion string
+
 	// UX control
 	Yes          bool // skip confirmation prompt (CI / MCP / --yes flag)
 	DryRun       bool // Phase A+B only; no mutations, no token created
@@ -26,6 +40,7 @@ type Options struct {
 	// Populated from loaded config — set by caller before passing to InstallCluster.
 	ConfigEnv    string
 	ConfigAppURL string
+	ConfigAPIURL string // the API this CLI talks to (PlatformURL is the agent's view)
 }
 
 // Result is returned after a successful install (JSON-serialisable).
@@ -35,7 +50,8 @@ type Result struct {
 	KubeContext   string `json:"kube_context"`
 	Namespace     string `json:"namespace"`
 	ReleaseName   string `json:"release_name"`
-	TokenID       string `json:"token_id"`
+	TokenID       string `json:"token_id,omitempty"`
+	Registered    bool   `json:"registered"` // false when existing credentials were kept
 	Connected     bool   `json:"connected"`
 	LastHeartbeat string `json:"last_heartbeat,omitempty"`
 	AgentVersion  string `json:"agent_version,omitempty"`
@@ -67,4 +83,10 @@ func (o *Options) applyDefaults() {
 	if o.ChartVersion == "" {
 		o.ChartVersion = "latest"
 	}
+	if o.InstallerVersion == "" {
+		o.InstallerVersion = "incidentflow-cli"
+	}
 }
+
+// CredentialsSecretName is the chart's default agent.credentialsSecretName.
+const CredentialsSecretName = "incidentflow-agent-credentials"

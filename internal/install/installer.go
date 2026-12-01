@@ -7,13 +7,16 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/incidentflow/incidentflow-cli/internal/api"
+	"github.com/incidentflow/incidentflow-cli/internal/config"
 	"github.com/incidentflow/incidentflow-cli/internal/helm"
 	"github.com/incidentflow/incidentflow-cli/internal/kube"
 	"github.com/incidentflow/incidentflow-cli/internal/output"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // APIClient is the subset of api.Client used by the installer.
@@ -32,7 +35,7 @@ type KubeClient interface {
 	Ping(ctx context.Context) error
 	CheckPermissions(ctx context.Context, perms []kube.Permission) error
 	InspectAgentInstall(ctx context.Context, namespace, deployment, credentialsSecret string) (kube.ExistingInstall, error)
-	KubernetesAPICIDRs(ctx context.Context) ([]string, error)
+	KubernetesAPI(ctx context.Context) (kube.KubernetesAPI, error)
 	WriteAgentCredentials(ctx context.Context, namespace, name, agentID, token string) error
 	RestartDeployment(ctx context.Context, namespace, name string) error
 	WaitForDeployment(ctx context.Context, namespace, name string, timeout time.Duration) error
@@ -82,6 +85,9 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 
 	if opts.ClusterName == "" {
 		return nil, fmt.Errorf("--name is required")
+	}
+	if isSystemNamespace(opts.Namespace) {
+		return nil, fmt.Errorf("--namespace cannot install the agent in system namespace %q", opts.Namespace)
 	}
 	if opts.GatewayURL == "" {
 		return nil, fmt.Errorf("no agent gateway URL for environment %q: pass --gateway-url wss://<host>/agent-gateway/agents/ws, "+
@@ -291,9 +297,19 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 		_, statusErr := i.API.GetAgentStatus(ctx, opts.ClusterName)
 		clusterExisted := statusErr == nil
 
+		environment := ""
+		switch opts.ConfigEnv {
+		case config.EnvDev, config.EnvLocal:
+			environment = "development"
+		case config.EnvProd:
+			environment = "production"
+		}
 		tokenResp, err := i.API.CreateRegistrationToken(ctx, api.CreateTokenRequest{
 			ClusterName: opts.ClusterName,
 			Name:        opts.DisplayName,
+			DisplayName: opts.DisplayName,
+			Environment: environment,
+			Namespaces:  opts.Namespaces,
 		})
 		if err != nil {
 			return nil, err
@@ -399,6 +415,7 @@ type NetworkPolicyPlan struct {
 	Enabled            bool     `json:"enabled"`
 	GatewayCIDRs       []string `json:"gateway_cidrs,omitempty"`
 	KubernetesAPICIDRs []string `json:"kubernetes_api_cidrs,omitempty"`
+	KubernetesAPIPorts []int    `json:"kubernetes_api_ports,omitempty"`
 }
 
 // networkPolicy fills in the CIDRs the chart requires. The chart allows the
@@ -421,7 +438,12 @@ func (i *Installer) networkPolicy(ctx context.Context, opts Options) (NetworkPol
 				"Use a gateway on 443, or pass --network-policy=false (local and test clusters only)",
 			opts.GatewayURL, port)
 	}
-	np := NetworkPolicyPlan{Enabled: true, GatewayCIDRs: opts.GatewayCIDRs, KubernetesAPICIDRs: opts.KubernetesAPICIDRs}
+	np := NetworkPolicyPlan{
+		Enabled:            true,
+		GatewayCIDRs:       opts.GatewayCIDRs,
+		KubernetesAPICIDRs: opts.KubernetesAPICIDRs,
+		KubernetesAPIPorts: opts.KubernetesAPIPorts,
+	}
 	if len(np.GatewayCIDRs) == 0 {
 		resolve := i.HostCIDRs
 		if resolve == nil {
@@ -434,13 +456,21 @@ func (i *Installer) networkPolicy(ctx context.Context, opts Options) (NetworkPol
 		}
 		np.GatewayCIDRs = cidrs
 	}
-	if len(np.KubernetesAPICIDRs) == 0 {
-		cidrs, err := i.Kube.KubernetesAPICIDRs(ctx)
-		if err != nil || len(cidrs) == 0 {
-			return NetworkPolicyPlan{}, fmt.Errorf("could not detect the Kubernetes API addresses for the NetworkPolicy (%v).\n"+
-				"Pass --kubernetes-api-cidr", err)
+	if len(np.KubernetesAPICIDRs) == 0 || len(np.KubernetesAPIPorts) == 0 {
+		apiEndpoint, err := i.Kube.KubernetesAPI(ctx)
+		if len(np.KubernetesAPICIDRs) == 0 {
+			if err != nil || len(apiEndpoint.CIDRs) == 0 {
+				return NetworkPolicyPlan{}, fmt.Errorf("could not detect the Kubernetes API addresses for the NetworkPolicy (%v).\n"+
+					"Pass --kubernetes-api-cidr", err)
+			}
+			np.KubernetesAPICIDRs = apiEndpoint.CIDRs
 		}
-		np.KubernetesAPICIDRs = cidrs
+		if len(np.KubernetesAPIPorts) == 0 {
+			np.KubernetesAPIPorts = apiEndpoint.Ports
+			if len(np.KubernetesAPIPorts) == 0 {
+				np.KubernetesAPIPorts = kube.DefaultKubernetesAPIPorts
+			}
+		}
 	}
 	return np, nil
 }
@@ -452,6 +482,7 @@ func chartValues(opts Options, np NetworkPolicyPlan) map[string]any {
 	if np.Enabled {
 		netpol["gatewayCIDRs"] = np.GatewayCIDRs
 		netpol["kubernetesAPICIDRs"] = np.KubernetesAPICIDRs
+		netpol["kubernetesAPIPorts"] = np.KubernetesAPIPorts
 	}
 	return map[string]any{
 		"clusterName":           opts.ClusterName,
@@ -465,6 +496,15 @@ func chartValues(opts Options, np NetworkPolicyPlan) map[string]any {
 	}
 }
 
+func isSystemNamespace(namespace string) bool {
+	switch namespace {
+	case "kube-system", "kube-public", "kube-node-lease":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeNamespaces(in []string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
@@ -473,6 +513,12 @@ func normalizeNamespaces(in []string) ([]string, error) {
 			ns = strings.TrimSpace(ns)
 			if ns == "" || seen[ns] {
 				continue
+			}
+			if isSystemNamespace(ns) {
+				return nil, fmt.Errorf("--namespaces cannot grant agent access to system namespace %q", ns)
+			}
+			if problems := validation.IsDNS1123Label(ns); len(problems) != 0 {
+				return nil, fmt.Errorf("--namespaces contains invalid namespace %q: %s", ns, strings.Join(problems, ", "))
 			}
 			seen[ns] = true
 			out = append(out, ns)
@@ -521,7 +567,8 @@ func printHelmCommand(opts Options, kubeCtx string, np NetworkPolicyPlan) {
 	fmt.Fprintf(w, "    --set agent.gatewayUrl=%s \\\n", opts.GatewayURL)
 	if np.Enabled {
 		fmt.Fprintf(w, "    --set 'networkPolicy.gatewayCIDRs={%s}' \\\n", strings.Join(np.GatewayCIDRs, ","))
-		fmt.Fprintf(w, "    --set 'networkPolicy.kubernetesAPICIDRs={%s}'\n", strings.Join(np.KubernetesAPICIDRs, ","))
+		fmt.Fprintf(w, "    --set 'networkPolicy.kubernetesAPICIDRs={%s}' \\\n", strings.Join(np.KubernetesAPICIDRs, ","))
+		fmt.Fprintf(w, "    --set 'networkPolicy.kubernetesAPIPorts={%s}'\n", joinInts(np.KubernetesAPIPorts, ","))
 	} else {
 		fmt.Fprintf(w, "    --set networkPolicy.enabled=false\n")
 	}
@@ -545,4 +592,12 @@ func (i *Installer) pollUntilOnline(ctx context.Context, clusterName string, tim
 	}
 
 	return nil, fmt.Errorf("timeout waiting for cluster %s to become Online", clusterName)
+}
+
+func joinInts(in []int, sep string) string {
+	out := make([]string, len(in))
+	for i, v := range in {
+		out[i] = strconv.Itoa(v)
+	}
+	return strings.Join(out, sep)
 }

@@ -7,8 +7,11 @@ import (
 )
 
 type CreateTokenRequest struct {
-	Name        string `json:"name,omitempty"`
-	ClusterName string `json:"cluster_name,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	ClusterName string   `json:"cluster_name,omitempty"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Environment string   `json:"environment,omitempty"`
+	Namespaces  []string `json:"namespaces,omitempty"`
 }
 
 type TokenItem struct {

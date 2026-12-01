@@ -118,7 +118,8 @@ func (p *Plan) Print() {
 	col("Namespaces:", strings.Join(p.Agent.Namespaces, ", "))
 	if p.Agent.NetworkPolicy.Enabled {
 		col("Egress policy:", "gateway "+strings.Join(p.Agent.NetworkPolicy.GatewayCIDRs, ", ")+
-			"; API "+strings.Join(p.Agent.NetworkPolicy.KubernetesAPICIDRs, ", "))
+			"; API "+strings.Join(p.Agent.NetworkPolicy.KubernetesAPICIDRs, ", ")+
+			" ports "+joinInts(p.Agent.NetworkPolicy.KubernetesAPIPorts, ", "))
 	} else {
 		col("Egress policy:", "disabled")
 	}

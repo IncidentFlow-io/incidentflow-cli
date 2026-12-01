@@ -48,6 +48,7 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 		networkPolicy, _ := flags.GetBool("network-policy")
 		gatewayCIDRs, _ := flags.GetStringSlice("gateway-cidr")
 		kubeAPICIDRs, _ := flags.GetStringSlice("kubernetes-api-cidr")
+		kubeAPIPorts, _ := flags.GetIntSlice("kubernetes-api-port")
 
 		cfg, err := requireAuth()
 		if err != nil {
@@ -90,7 +91,8 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 			NetworkPolicy:      networkPolicy,
 			GatewayCIDRs:       gatewayCIDRs,
 			KubernetesAPICIDRs: kubeAPICIDRs,
-			InstallerVersion:   "incidentflow-cli/" + Version,
+			KubernetesAPIPorts: kubeAPIPorts,
+			InstallerVersion:   "incidentflow-cli/" + rootCmd.Version,
 			ConfigEnv:          cfg.Env,
 			ConfigAppURL:       cfg.AppURL,
 			ConfigAPIURL:       cfg.APIURL,
@@ -383,6 +385,7 @@ func init() {
 	clusterInstallCmd.Flags().Bool("network-policy", true, "Restrict agent egress to the gateway and Kubernetes API (off by default for --env local)")
 	clusterInstallCmd.Flags().StringSlice("gateway-cidr", nil, "Gateway egress CIDRs for the NetworkPolicy (default: resolved from the gateway host)")
 	clusterInstallCmd.Flags().StringSlice("kubernetes-api-cidr", nil, "Kubernetes API CIDRs for the NetworkPolicy (default: read from default/kubernetes)")
+	clusterInstallCmd.Flags().IntSlice("kubernetes-api-port", nil, "Kubernetes API ports for the NetworkPolicy (default: read from default/kubernetes, e.g. 443,6443)")
 	clusterInstallCmd.Flags().Bool("json", false, "Deprecated: use --output json")
 	_ = clusterInstallCmd.Flags().MarkDeprecated("json", "use --output json")
 	_ = clusterInstallCmd.MarkFlagRequired("name")

@@ -26,6 +26,9 @@ type Options struct {
 	NetworkPolicy      bool
 	GatewayCIDRs       []string
 	KubernetesAPICIDRs []string
+	// KubernetesAPIPorts are the TCP ports allowed to KubernetesAPICIDRs.
+	// Detected from default/kubernetes when empty (443 plus e.g. 6443).
+	KubernetesAPIPorts []int
 
 	// InstallerVersion is reported to the platform as the registering client.
 	InstallerVersion string

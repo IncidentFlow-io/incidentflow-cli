@@ -213,7 +213,10 @@ jobs:
       - prepare
       - release
     if: needs.prepare.outputs.prerelease == 'false'
-    runs-on: macos-latest
+    # Linux runners start in seconds; macOS ones can queue for many minutes.
+    # The formula only downloads prebuilt archives, so a Linux Homebrew install
+    # of the linux_amd64 archive is enough to test it.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -270,6 +273,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Homebrew is preinstalled on ubuntu runners but not on PATH.
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           brew tap-new --no-git ci/verify
           # Newer Homebrew refuses formulae from taps it has not been told to trust.
           brew trust ci/verify 2>/dev/null || true

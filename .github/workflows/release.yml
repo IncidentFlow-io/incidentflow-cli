@@ -232,24 +232,34 @@ jobs:
           repository: ${{ env.TAP_REPO }}
           token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
 
-      - name: Update formula url and sha256
+      - name: Update formula urls and sha256s
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${VERSION}.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 --output source.tar.gz "$url"
-          sha="$(shasum -a 256 source.tar.gz | cut -d' ' -f1)"
-          rm source.tar.gz
+          # The formula installs the prebuilt release archives (one per
+          # os/arch), so users download a binary instead of compiling with Go.
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --pattern checksums.txt --output checksums.txt
 
-          sed -i '' -E \
-            -e "s#^  url \".*\"#  url \"${url}\"#" \
-            -e "s#^  sha256 \".*\"#  sha256 \"${sha}\"#" \
-            "$FORMULA"
-
-          grep -q "url \"${url}\"" "$FORMULA"
-          grep -q "sha256 \"${sha}\"" "$FORMULA"
+          for target in darwin_arm64 darwin_amd64 linux_arm64 linux_amd64; do
+            file="${BIN}_${VERSION#v}_${target}.tar.gz"
+            url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/${file}"
+            sha="$(awk -v f="$file" '$2 == f { print $1 }' checksums.txt)"
+            if [[ -z "$sha" ]]; then
+              echo "No checksum for ${file} in checksums.txt" >&2
+              exit 1
+            fi
+            # Replace the url line for this os/arch and the sha256 line after it.
+            URL="$url" SHA="$sha" TARGET="$target" perl -0pi -e \
+              's{url "[^"]*_\Q$ENV{TARGET}\E\.tar\.gz"\n(\s*)sha256 "[0-9a-f]+"}{url "$ENV{URL}"\n$1sha256 "$ENV{SHA}"}' \
+              "$FORMULA"
+            grep -qF "url \"${url}\"" "$FORMULA"
+            grep -qF "sha256 \"${sha}\"" "$FORMULA"
+          done
+          rm checksums.txt
           git diff -- "$FORMULA"
 
       - name: Install and test formula before publishing
@@ -261,8 +271,11 @@ jobs:
         run: |
           set -euo pipefail
           brew tap-new --no-git ci/verify
+          # Newer Homebrew refuses formulae from taps it has not been told to trust.
+          brew trust ci/verify 2>/dev/null || true
           cp "$FORMULA" "$(brew --repository ci/verify)/Formula/"
-          brew install --build-from-source ci/verify/incidentflow-cli
+          brew audit --formula ci/verify/incidentflow-cli
+          brew install ci/verify/incidentflow-cli
           brew test ci/verify/incidentflow-cli
           incidentflow --version | grep -F "$VERSION"
 

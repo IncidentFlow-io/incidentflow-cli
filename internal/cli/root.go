@@ -52,7 +52,7 @@ func Execute() error {
 }
 
 func init() {
-	rootCmd.Version = Version
+	rootCmd.Version = resolveVersion()
 	rootCmd.SetVersionTemplate("incidentflow {{.Version}}\n")
 	rootCmd.PersistentFlags().StringP("output", "o", output.FormatText, "Output format: text or json")
 	rootCmd.PersistentFlags().String("log-format", "", "Log format on stderr: text or json (default: $INCIDENTFLOW_LOG_FORMAT or text)")
@@ -61,4 +61,5 @@ func init() {
 	rootCmd.AddCommand(logoutCmd)
 	rootCmd.AddCommand(whoamiCmd)
 	rootCmd.AddCommand(clusterCmd)
+	rootCmd.AddCommand(versionCmd)
 }

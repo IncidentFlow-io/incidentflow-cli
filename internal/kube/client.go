@@ -5,12 +5,48 @@ import (
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	appsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
+	authorizationv1 "k8s.io/client-go/kubernetes/typed/authorization/v1"
+	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
+// clientset holds only the API groups the CLI uses. The full
+// kubernetes.Clientset links every built-in API group into the binary and
+// roughly doubles its size.
+type clientset struct {
+	core  corev1.CoreV1Interface
+	apps  appsv1.AppsV1Interface
+	authz authorizationv1.AuthorizationV1Interface
+}
+
+func (c *clientset) CoreV1() corev1.CoreV1Interface                            { return c.core }
+func (c *clientset) AppsV1() appsv1.AppsV1Interface                            { return c.apps }
+func (c *clientset) AuthorizationV1() authorizationv1.AuthorizationV1Interface { return c.authz }
+
+func newClientset(cfg *rest.Config) (*clientset, error) {
+	httpClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	core, err := corev1.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, err
+	}
+	apps, err := appsv1.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, err
+	}
+	authz, err := authorizationv1.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, err
+	}
+	return &clientset{core: core, apps: apps, authz: authz}, nil
+}
+
 type Client struct {
-	clientset   *kubernetes.Clientset
+	clientset   *clientset
 	contextName string
 	server      string
 }
@@ -50,7 +86,7 @@ func NewClient(contextName string) (*Client, error) {
 		return nil, fmt.Errorf("building client for context %q: %w", name, err)
 	}
 
-	cs, err := kubernetes.NewForConfig(cfg)
+	cs, err := newClientset(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating kube client: %w", err)
 	}
@@ -75,8 +111,4 @@ func (c *Client) Ping(ctx context.Context) error {
 		return fmt.Errorf("Kubernetes API unreachable (context %s): %w", c.contextName, err)
 	}
 	return nil
-}
-
-func (c *Client) Clientset() *kubernetes.Clientset {
-	return c.clientset
 }

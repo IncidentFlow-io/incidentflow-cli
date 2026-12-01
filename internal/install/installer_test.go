@@ -18,6 +18,7 @@ import (
 
 type fakeAPI struct {
 	tokenCalled bool
+	tokenReq    api.CreateTokenRequest
 	tokenErr    error
 	token       *api.CreateTokenResponse
 	statusCalls int
@@ -47,8 +48,9 @@ func (f *fakeAPI) DeregisterCluster(_ context.Context, name string) (*api.Remove
 	return &api.RemoveClusterResponse{Removed: true}, nil
 }
 
-func (f *fakeAPI) CreateRegistrationToken(_ context.Context, _ api.CreateTokenRequest) (*api.CreateTokenResponse, error) {
+func (f *fakeAPI) CreateRegistrationToken(_ context.Context, req api.CreateTokenRequest) (*api.CreateTokenResponse, error) {
 	f.tokenCalled = true
+	f.tokenReq = req
 	if f.tokenErr != nil {
 		return nil, f.tokenErr
 	}
@@ -99,13 +101,24 @@ type fakeKube struct {
 	permsChecked   []kube.Permission
 	written        map[string]string // agent_id/agent_token written to the Secret
 	restarts       int
+	api            *kube.KubernetesAPI
+	apiErr         error
+	apiCalls       int
 }
 
 func (f *fakeKube) InspectAgentInstall(_ context.Context, _, _, _ string) (kube.ExistingInstall, error) {
 	return f.existing, nil
 }
-func (f *fakeKube) KubernetesAPICIDRs(_ context.Context) ([]string, error) {
-	return []string{"10.96.0.1/32"}, nil
+func (f *fakeKube) KubernetesAPI(_ context.Context) (kube.KubernetesAPI, error) {
+	f.apiCalls++
+	if f.apiErr != nil {
+		return kube.KubernetesAPI{}, f.apiErr
+	}
+	if f.api != nil {
+		return *f.api, nil
+	}
+	// A kubeadm/kind cluster: Service 10.96.0.1:443 -> API server 172.19.0.5:6443.
+	return kube.KubernetesAPI{CIDRs: []string{"10.96.0.1/32", "172.19.0.5/32"}, Ports: []int{443, 6443}}, nil
 }
 func (f *fakeKube) WriteAgentCredentials(_ context.Context, _, _, id, token string) error {
 	if f.writeErr != nil {
@@ -550,6 +563,49 @@ func TestNoSecretsInHelmValues(t *testing.T) {
 	}
 }
 
+func TestInstallUsesSelectedNamespacesForRegistrationAndHelm(t *testing.T) {
+	defer silentJSON()()
+	opts := baseOpts()
+	opts.ConfigEnv = "dev"
+	opts.Namespaces = []string{"default,demo", "default"}
+	fAPI := &fakeAPI{unknownUntilRegistered: true}
+	fHelm := &fakeHelm{}
+	if _, err := newTestInstaller(fAPI, &fakeKube{}, fHelm).InstallCluster(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(fAPI.tokenReq.Namespaces); got != "[default demo]" {
+		t.Fatalf("registration namespaces = %s", got)
+	}
+	if got := fAPI.tokenReq.Environment; got != "development" {
+		t.Errorf("registration environment = %s", got)
+	}
+	values := fHelm.upgrades[0].Values
+	if got := fmt.Sprint(values["namespaceAllowlist"]); got != "[default demo]" {
+		t.Errorf("namespaceAllowlist = %s", got)
+	}
+}
+
+func TestInstallRejectsSystemNamespacesBeforeRegistration(t *testing.T) {
+	defer silentJSON()()
+	for _, namespace := range []string{"kube-system", "kube-public", "kube-node-lease"} {
+		for _, flag := range []string{"--namespace", "--namespaces"} {
+			t.Run(flag+"/"+namespace, func(t *testing.T) {
+				opts := baseOpts()
+				if flag == "--namespace" {
+					opts.Namespace = namespace
+				} else {
+					opts.Namespaces = []string{"default," + namespace}
+				}
+				installer := &Installer{}
+				_, err := installer.InstallCluster(context.Background(), opts)
+				if err == nil || !strings.Contains(err.Error(), flag+" cannot") {
+					t.Fatalf("expected validation error for %s, got %v", flag, err)
+				}
+			})
+		}
+	}
+}
+
 func TestNamespacesRequired(t *testing.T) {
 	defer silentJSON()()
 	opts := baseOpts()
@@ -691,8 +747,70 @@ func TestNetworkPolicyCIDRsDetected(t *testing.T) {
 	}
 	np := fHelm.upgrades[0].Values["networkPolicy"].(map[string]any)
 	if np["enabled"] != true || fmt.Sprint(np["gatewayCIDRs"]) != "[203.0.113.7/32]" ||
-		fmt.Sprint(np["kubernetesAPICIDRs"]) != "[10.96.0.1/32]" {
+		fmt.Sprint(np["kubernetesAPICIDRs"]) != "[10.96.0.1/32 172.19.0.5/32]" ||
+		fmt.Sprint(np["kubernetesAPIPorts"]) != "[443 6443]" {
 		t.Errorf("networkPolicy values = %v", np)
+	}
+}
+
+// The API server behind the kubernetes Service often listens on 6443, and most
+// CNIs check policy after DNAT. The detected ports must reach the chart, or the
+// agent times out on every API call (seen on kind with kindnet).
+func TestNetworkPolicyAPIPorts(t *testing.T) {
+	cases := []struct {
+		name      string
+		kube      *fakeKube
+		cidrs     []string
+		ports     []int
+		wantCIDRs string
+		wantPorts string
+		wantCalls int
+	}{
+		{"detected", &fakeKube{}, nil, nil, "[10.96.0.1/32 172.19.0.5/32]", "[443 6443]", 1},
+		{"managed control plane on 443", &fakeKube{api: &kube.KubernetesAPI{CIDRs: []string{"10.0.0.1/32"}, Ports: []int{443}}}, nil, nil, "[10.0.0.1/32]", "[443]", 1},
+		{"explicit ports win", &fakeKube{}, nil, []int{8443}, "[10.96.0.1/32 172.19.0.5/32]", "[8443]", 1},
+		{"explicit cidrs, ports detected", &fakeKube{}, []string{"192.0.2.1/32"}, nil, "[192.0.2.1/32]", "[443 6443]", 1},
+		{"explicit cidrs, detection fails", &fakeKube{apiErr: errors.New("forbidden")}, []string{"192.0.2.1/32"}, nil, "[192.0.2.1/32]", "[443 6443]", 1},
+		{"both explicit, no detection", &fakeKube{}, []string{"192.0.2.1/32"}, []int{443}, "[192.0.2.1/32]", "[443]", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer silentJSON()()
+			opts := baseOpts()
+			opts.NetworkPolicy = true
+			opts.GatewayURL = "wss://gateway.example.test/agent-gateway/agents/ws"
+			opts.GatewayCIDRs = []string{"203.0.113.7/32"}
+			opts.KubernetesAPICIDRs = tc.cidrs
+			opts.KubernetesAPIPorts = tc.ports
+			fHelm := &fakeHelm{}
+			in := newTestInstaller(&fakeAPI{unknownUntilRegistered: true}, tc.kube, fHelm)
+			if _, err := in.InstallCluster(context.Background(), opts); err != nil {
+				t.Fatal(err)
+			}
+			np := fHelm.upgrades[0].Values["networkPolicy"].(map[string]any)
+			if got := fmt.Sprint(np["kubernetesAPICIDRs"]); got != tc.wantCIDRs {
+				t.Errorf("kubernetesAPICIDRs = %s, want %s", got, tc.wantCIDRs)
+			}
+			if got := fmt.Sprint(np["kubernetesAPIPorts"]); got != tc.wantPorts {
+				t.Errorf("kubernetesAPIPorts = %s, want %s", got, tc.wantPorts)
+			}
+			if tc.kube.apiCalls != tc.wantCalls {
+				t.Errorf("KubernetesAPI called %d times, want %d", tc.kube.apiCalls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+func TestNetworkPolicyDetectionFailsWithoutCIDRs(t *testing.T) {
+	defer silentJSON()()
+	opts := baseOpts()
+	opts.NetworkPolicy = true
+	opts.GatewayURL = "wss://gateway.example.test/agent-gateway/agents/ws"
+	opts.GatewayCIDRs = []string{"203.0.113.7/32"}
+	in := newTestInstaller(&fakeAPI{}, &fakeKube{apiErr: errors.New("forbidden")}, &fakeHelm{})
+	_, err := in.InstallCluster(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "--kubernetes-api-cidr") {
+		t.Fatalf("err = %v, want a hint to pass --kubernetes-api-cidr", err)
 	}
 }
 

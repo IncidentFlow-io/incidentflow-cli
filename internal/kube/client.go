@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
 	authorizationv1 "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	discoveryv1 "k8s.io/client-go/kubernetes/typed/discovery/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -19,11 +20,13 @@ type clientset struct {
 	core  corev1.CoreV1Interface
 	apps  appsv1.AppsV1Interface
 	authz authorizationv1.AuthorizationV1Interface
+	disc  discoveryv1.DiscoveryV1Interface
 }
 
 func (c *clientset) CoreV1() corev1.CoreV1Interface                            { return c.core }
 func (c *clientset) AppsV1() appsv1.AppsV1Interface                            { return c.apps }
 func (c *clientset) AuthorizationV1() authorizationv1.AuthorizationV1Interface { return c.authz }
+func (c *clientset) DiscoveryV1() discoveryv1.DiscoveryV1Interface             { return c.disc }
 
 func newClientset(cfg *rest.Config) (*clientset, error) {
 	httpClient, err := rest.HTTPClientFor(cfg)
@@ -42,7 +45,11 @@ func newClientset(cfg *rest.Config) (*clientset, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &clientset{core: core, apps: apps, authz: authz}, nil
+	disc, err := discoveryv1.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, err
+	}
+	return &clientset{core: core, apps: apps, authz: authz, disc: disc}, nil
 }
 
 type Client struct {

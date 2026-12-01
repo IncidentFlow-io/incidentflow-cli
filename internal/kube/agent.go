@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -133,29 +134,72 @@ func (c *Client) RestartDeployment(ctx context.Context, namespace, name string) 
 	return nil
 }
 
-// KubernetesAPICIDRs returns /32 (or /128) blocks for the in-cluster API
-// endpoint: the ClusterIP of default/kubernetes and the API server endpoint
-// addresses behind it. The agent NetworkPolicy must allow both, because
-// kube-proxy rewrites the ClusterIP to an endpoint before policy is applied
-// on some CNIs.
-func (c *Client) KubernetesAPICIDRs(ctx context.Context) ([]string, error) {
-	set := map[string]struct{}{}
+// KubernetesAPI is how pods reach the API server: the addresses and TCP ports
+// the agent NetworkPolicy has to allow.
+type KubernetesAPI struct {
+	CIDRs []string
+	Ports []int
+}
+
+// DefaultKubernetesAPIPorts is used when the API server endpoints cannot be
+// read: 443 for the kubernetes Service and managed control planes, 6443 for
+// kubeadm, k3s, kind, RKE2 and Talos.
+var DefaultKubernetesAPIPorts = []int{443, 6443}
+
+// KubernetesAPI returns /32 (or /128) blocks and ports for the in-cluster API:
+// the ClusterIP and port of default/kubernetes, plus the API server endpoint
+// addresses and ports behind it. The agent NetworkPolicy must allow both,
+// because most CNIs apply policy after kube-proxy rewrites the ClusterIP:443
+// to the endpoint, which listens on 6443 on many clusters.
+func (c *Client) KubernetesAPI(ctx context.Context) (KubernetesAPI, error) {
+	cidrs := map[string]struct{}{}
+	ports := map[int]struct{}{}
 	svc, err := c.clientset.CoreV1().Services("default").Get(ctx, "kubernetes", metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("reading service default/kubernetes: %w", err)
+		return KubernetesAPI{}, fmt.Errorf("reading service default/kubernetes: %w", err)
 	}
 	for _, ip := range svc.Spec.ClusterIPs {
-		addHostCIDR(set, ip)
+		addHostCIDR(cidrs, ip)
 	}
-	ep, err := c.clientset.CoreV1().Endpoints("default").Get(ctx, "kubernetes", metav1.GetOptions{}) //nolint:staticcheck // the kubernetes service always has classic Endpoints
+	for _, p := range svc.Spec.Ports {
+		if p.Protocol == "" || p.Protocol == corev1.ProtocolTCP {
+			ports[int(p.Port)] = struct{}{}
+		}
+	}
+
+	slices, err := c.clientset.DiscoveryV1().EndpointSlices("default").List(ctx, metav1.ListOptions{
+		LabelSelector: discoveryv1.LabelServiceName + "=kubernetes",
+	})
+	endpointPorts := 0
 	if err == nil {
-		for _, sub := range ep.Subsets {
-			for _, a := range sub.Addresses {
-				addHostCIDR(set, a.IP)
+		for _, sl := range slices.Items {
+			for _, ep := range sl.Endpoints {
+				for _, a := range ep.Addresses {
+					addHostCIDR(cidrs, a)
+				}
+			}
+			for _, p := range sl.Ports {
+				if p.Port != nil && (p.Protocol == nil || *p.Protocol == corev1.ProtocolTCP) {
+					ports[int(*p.Port)] = struct{}{}
+					endpointPorts++
+				}
 			}
 		}
 	}
-	return sortedKeys(set), nil
+	// Without the endpoint port, allow the usual ones rather than guess wrong:
+	// a missing port makes the agent time out on every API call.
+	if endpointPorts == 0 {
+		for _, p := range DefaultKubernetesAPIPorts {
+			ports[p] = struct{}{}
+		}
+	}
+
+	out := KubernetesAPI{CIDRs: sortedKeys(cidrs)}
+	for p := range ports {
+		out.Ports = append(out.Ports, p)
+	}
+	sort.Ints(out.Ports)
+	return out, nil
 }
 
 // HostCIDRs resolves host to /32 or /128 blocks.

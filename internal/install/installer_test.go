@@ -558,6 +558,9 @@ func TestNoSecretsInHelmValues(t *testing.T) {
 	if _, ok := u.Values["registrationToken"]; ok {
 		t.Error("the chart rejects registrationToken; it must not be set")
 	}
+	if got := u.Values["fullnameOverride"]; got != u.ReleaseName {
+		t.Errorf("the Deployment must be named after the release, got %v for %s", got, u.ReleaseName)
+	}
 	if got := u.Values["namespaceAllowlist"]; fmt.Sprint(got) != "[default]" {
 		t.Errorf("namespaceAllowlist = %v", got)
 	}

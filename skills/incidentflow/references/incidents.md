@@ -25,7 +25,7 @@ incidentflow incident list --status active --count
 | What happened in order? | `incidentflow incident timeline <incident-id> --limit 50 --compact -o json` |
 | What did a person confirm? | `incidentflow incident review <incident-id> -o json` |
 | What did the team agree on in Slack? | `incidentflow incident slack decisions <incident-id> -o json` |
-| Which messages support a decision? | `incidentflow incident slack evidence <incident-id> -o json` |
+| What evidence can support a decision? | `incidentflow incident slack evidence <incident-id> -o json` |
 | What was saved for next time? | `incidentflow incident memory <incident-id> -o json` |
 
 ## Write a report

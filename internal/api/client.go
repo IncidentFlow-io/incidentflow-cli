@@ -324,13 +324,16 @@ func (c *Client) withRetry(ctx context.Context, method, path string, payload []b
 			return resp, err
 		}
 		wait := retryBase << attempt
-		wait += rand.N(wait/2 + 1)
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
-			if wait = apiErr.RetryAfter; wait > maxRetryWait {
+			if apiErr.RetryAfter > maxRetryWait {
 				return nil, err
 			}
+			wait = apiErr.RetryAfter
 		}
+		// Parallel processes fail together and get the same Retry-After; jitter
+		// keeps them from coming back at the same moment.
+		wait += rand.N(wait/2 + 1)
 		if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= wait {
 			return nil, err
 		}

@@ -173,6 +173,10 @@ func (i *Installer) Diagnose(ctx context.Context, opts DiagnosticsOptions) (*Dia
 			"The agent in namespace %s is managed by %s, not by Helm release %q; manage it there.",
 			opts.Namespace, r.ManagedBy, opts.ReleaseName))
 	}
+	if deploymentExists && r.Deployment.OK && len(r.Pods.Data) == 0 && r.Pods.Error == "" {
+		r.Findings = append(r.Findings, fmt.Sprintf("Deployment %s/%s runs no pods (%s): it is scaled to zero.",
+			opts.Namespace, opts.ReleaseName, r.Deployment.Data))
+	}
 	if deploymentExists && !r.Deployment.OK {
 		r.Findings = append(r.Findings, fmt.Sprintf(
 			"Deployment %s/%s is not ready (%s). Check the pod logs:\n    kubectl --context %s -n %s logs deploy/%s",

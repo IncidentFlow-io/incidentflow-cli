@@ -72,6 +72,23 @@ var staleAPIURLs = map[string]string{
 	"https://dev.platform-api.incidentflow.io": EnvDev,
 }
 
+// envOfURL names the environment an API URL belongs to. The name selects the
+// agent gateway, so it must follow INCIDENTFLOW_API_URL: otherwise an agent of
+// one environment would present its credentials to the gateway of another.
+func envOfURL(apiURL string) string {
+	for name, e := range envMap {
+		if SameOrigin(e.APIURL, apiURL) {
+			return name
+		}
+	}
+	if u, err := url.Parse(apiURL); err == nil {
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || ip.IsLoopback() {
+			return EnvLocal
+		}
+	}
+	return EnvCustom
+}
+
 // GatewayURL returns the agent gateway URL for an environment ("" if none).
 func GatewayURL(env string) string {
 	return envMap[env].GatewayURL
@@ -221,6 +238,14 @@ func loadProfile(name string, explicit bool) (*Config, error) {
 	}
 
 	cfg.backfill()
+	if os.Getenv("INCIDENTFLOW_API_URL") != "" && os.Getenv("INCIDENTFLOW_ENV") == "" {
+		cfg.Env = envOfURL(cfg.APIURL)
+		if os.Getenv("INCIDENTFLOW_APP_URL") == "" && !SameOrigin(saved.APIURL, cfg.APIURL) {
+			if cfg.AppURL = envMap[cfg.Env].AppURL; cfg.AppURL == "" {
+				cfg.AppURL = cfg.APIURL
+			}
+		}
+	}
 	cfg.resolveAPIToken(explicit)
 	output.RegisterSecret(cfg.Token)
 	output.RegisterSecret(cfg.RefreshToken)

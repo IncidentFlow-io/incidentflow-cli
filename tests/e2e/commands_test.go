@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -635,4 +637,124 @@ func TestHugeResponseStaysValidJSON(t *testing.T) {
 		t.Fatalf("exit %d", r.code)
 	}
 	oneJSON(t, r.stdout)
+}
+
+// slackAPI serves n Slack records. A legacy server ignores paging, cuts the
+// list at 100 and does not say so.
+func slackAPI(t *testing.T, n int, legacy bool) *mockAPI {
+	return newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		limit, offset := 100, 0
+		if v := r.URL.Query().Get("limit"); v != "" && !legacy {
+			limit, _ = strconv.Atoi(v)
+		}
+		if v := r.URL.Query().Get("offset"); v != "" && !legacy {
+			offset, _ = strconv.Atoi(v)
+		}
+		items := []string{}
+		for i := offset; i < min(n, offset+limit); i++ {
+			items = append(items, fmt.Sprintf(`{"id":"id-%d","evidence_id":"id-%d"}`, i, i))
+		}
+		body := `{"items":[` + strings.Join(items, ",") + `]`
+		if !legacy {
+			body += fmt.Sprintf(`,"total":%d,"limit":%d,"offset":%d,"has_more":%v`, n, limit, offset, offset+len(items) < n)
+		}
+		reply(200, body+"}")(w, r)
+	})
+}
+
+func TestSlackListsAreNeverCutSilently(t *testing.T) {
+	for _, kind := range []string{"threads", "decisions", "evidence"} {
+		for _, n := range []int{0, 100, 101, 200, 201} {
+			e := keyEnv(t, slackAPI(t, n, false))
+			cmd := []string{"incident", "slack", kind, incID}
+			all := e.run(t, append(cmd, "--all", "-q")...)
+			if ids := strings.Fields(all.stdout); all.code != 0 || len(ids) != n {
+				t.Errorf("%s --all: %d of %d, exit %d", kind, len(ids), n, all.code)
+			}
+			if r := e.run(t, append(cmd, "--count")...); strings.TrimSpace(r.stdout) != strconv.Itoa(n) {
+				t.Errorf("%s --count: %q, want %d", kind, r.stdout, n)
+			}
+			r := e.run(t, append(cmd, "--compact", "-o", "json")...)
+			page := oneJSON(t, r.stdout).(map[string]any)["pagination"].(map[string]any)
+			if page["has_more"] != (n > 100) || fmt.Sprint(page["total"]) != strconv.Itoa(n) {
+				t.Errorf("%s, %d items: %v", kind, n, page)
+			}
+		}
+
+		old := keyEnv(t, slackAPI(t, 150, true))
+		cmd := []string{"incident", "slack", kind, incID}
+		r := old.run(t, append(cmd, "-o", "json")...)
+		page := oneJSON(t, r.stdout).(map[string]any)["pagination"].(map[string]any)
+		if r.code != 0 || page["has_more"] != nil {
+			t.Errorf("older server: completeness is unknown, got %v", page)
+		}
+		for _, flag := range []string{"--all", "--offset=100"} {
+			r := old.run(t, append(cmd, flag, "-o", "json")...)
+			if e := errorOf(t, r); e["code"] != "unsupported_by_server" {
+				t.Errorf("older server, %s: exit %d %v", flag, r.code, e)
+			}
+		}
+	}
+}
+
+// Every failing process is told the same Retry-After. They must not all come
+// back at the same moment.
+func TestRetryAfterIsSpreadOut(t *testing.T) {
+	var mu sync.Mutex
+	failed, back := map[string]bool{}, []time.Time{}
+	api := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		key := r.URL.Path
+		if !failed[key] {
+			failed[key] = true
+			w.Header().Set("Retry-After", "1")
+			reply(429, `{"code":"rate_limited","message":"Rate limit exceeded"}`)(w, r)
+			return
+		}
+		back = append(back, time.Now())
+		reply(200, `{"id":"x"}`)(w, r)
+	})
+	start := time.Now()
+	e := keyEnv(t, api)
+	allOK(t, parallel(t, 12, func(i int) result {
+		return e.run(t, "incident", "get", fmt.Sprintf("%08d-1111-1111-1111-111111111111", i), "-o", "json")
+	}))
+	slices.SortFunc(back, time.Time.Compare)
+	if first := back[0].Sub(start); first < time.Second {
+		t.Errorf("retried after %s, before Retry-After", first)
+	}
+	if spread := back[len(back)-1].Sub(back[0]); spread < 150*time.Millisecond {
+		t.Errorf("12 retries within %s", spread)
+	}
+}
+
+func TestRetryWaitEndsWithTheCommand(t *testing.T) {
+	waiting := func() *mockAPI {
+		return newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "8")
+			reply(503, `{"code":"service_unavailable","message":"busy"}`)(w, r)
+		})
+	}
+	// A wait that cannot end before the deadline is not started: the caller
+	// gets the server's error, not a timeout.
+	api, start := waiting(), time.Now()
+	r := keyEnv(t, api).run(t, "incident", "get", incID, "--timeout", "3s", "-o", "json")
+	if e := errorOf(t, r); e["code"] != "service_unavailable" || len(api.requests()) != 1 || time.Since(start) > 2*time.Second {
+		t.Errorf("deadline: exit %d %v after %s, %d requests", r.code, e, time.Since(start), len(api.requests()))
+	}
+
+	// Ctrl+C ends the wait at once.
+	api, start = waiting(), time.Now()
+	cmd := keyEnv(t, api).command("incident", "get", incID, "-o", "json")
+	wait := begin(t, cmd)
+	for len(api.requests()) == 0 && time.Since(start) < 5*time.Second {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	_ = cmd.Process.Signal(os.Interrupt)
+	r = wait()
+	if e := errorOf(t, r); r.code != 130 || e["retryable"] != false || time.Since(start) > 4*time.Second {
+		t.Errorf("interrupt: exit %d %v after %s", r.code, e, time.Since(start))
+	}
 }

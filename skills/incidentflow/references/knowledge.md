@@ -21,7 +21,7 @@ incidentflow knowledge get <knowledge-id> -o markdown
 Only when the user asks, and after they have seen the text.
 
 ```bash
-incidentflow knowledge validate --file runbook.md -o json
+incidentflow knowledge validate --file runbook.md --title "CoreDNS timeouts" --type runbook -o json
 incidentflow knowledge create --file runbook.md --title "CoreDNS timeouts" --type runbook --dry-run -o json
 incidentflow knowledge create --file runbook.md --title "CoreDNS timeouts" --type runbook -o json
 ```

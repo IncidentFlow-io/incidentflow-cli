@@ -591,7 +591,7 @@
         },
         "max-bytes": {
           "type": "integer",
-          "minimum": 3072,
+          "minimum": 2048,
           "maximum": 65536,
           "description": "Size limit of the document (default 16384, --compact 8192)"
         }
@@ -607,7 +607,7 @@
         "getIncidentContext"
       ],
       "group": "Operations",
-      "long": "Show everything needed to act on an incident, in one request.\n\nIncludes the affected resources, confirmed and suspected causes, investigations\nwith evidence counts, primary signals, decisions and related knowledge. Only\nstored data is read: no investigation is started and no cluster, dashboard or\nlog system is queried.\n\nCauses and investigations need the investigations:read scope, knowledge needs\nknowledge:read. Sections left out are named in \"omitted\".\n\"truncation\" says what was cut to fit --max-bytes. Fields without a value are\nabsent.",
+      "long": "Show everything needed to act on an incident, in one request.\n\nIncludes the affected resources, confirmed and suspected causes, investigations\nwith evidence counts, primary signals, decisions and related knowledge. Only\nstored data is read: no investigation is started and no cluster, dashboard or\nlog system is queried.\n\nCauses and investigations need the investigations:read scope, knowledge needs\nknowledge:read. Sections left out are named in \"omitted\".\n\"truncation.sections\" lists the lists that were cut to fit --max-bytes, with\ntheir full size; a list that is not there is complete. Fields without a value\nare absent, and so is a title or recommendation that only repeats the one of\nthe incident.",
       "examples": "  incidentflow incident context <incident-id>\n  incidentflow incident context <incident-id> --compact -o json"
     },
     {
@@ -808,13 +808,31 @@
         }
       ],
       "flags": {
+        "all": {
+          "type": "boolean",
+          "description": "Fetch every page"
+        },
         "compact": {
           "type": "boolean",
           "description": "Short JSON for scripts and AI agents"
         },
+        "count": {
+          "type": "boolean",
+          "description": "Print only the number of matches"
+        },
         "fields": {
           "type": "string",
           "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of Slack threads"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of Slack threads to skip"
         },
         "quiet": {
           "type": "boolean",
@@ -854,13 +872,31 @@
         }
       ],
       "flags": {
+        "all": {
+          "type": "boolean",
+          "description": "Fetch every page"
+        },
         "compact": {
           "type": "boolean",
           "description": "Short JSON for scripts and AI agents"
         },
+        "count": {
+          "type": "boolean",
+          "description": "Print only the number of matches"
+        },
         "fields": {
           "type": "string",
           "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of decisions"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of decisions to skip"
         },
         "quiet": {
           "type": "boolean",
@@ -900,13 +936,31 @@
         }
       ],
       "flags": {
+        "all": {
+          "type": "boolean",
+          "description": "Fetch every page"
+        },
         "compact": {
           "type": "boolean",
           "description": "Short JSON for scripts and AI agents"
         },
+        "count": {
+          "type": "boolean",
+          "description": "Print only the number of matches"
+        },
         "fields": {
           "type": "string",
           "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of evidence items"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of evidence items to skip"
         },
         "quiet": {
           "type": "boolean",
@@ -1170,7 +1224,7 @@
         "getInvestigationSummary"
       ],
       "group": "Operations",
-      "long": "Show the state, causes, evidence counts and next action of an investigation.\n\nReads stored results only. A suspected cause is a hypothesis: it is never\nlisted as confirmed. \"active_pass\" names a pass that is still running."
+      "long": "Show the state, causes, evidence counts and next action of an investigation.\n\nReads stored results only. A suspected cause is a hypothesis: it is never\nlisted as confirmed. \"active_pass\" names a pass that is still running\nand is absent when there is none."
     },
     {
       "command": "investigation evidence",

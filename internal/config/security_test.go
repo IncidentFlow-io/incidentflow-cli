@@ -194,3 +194,29 @@ func TestClearCredentialsDropsBinding(t *testing.T) {
 		t.Errorf("credentials left behind: %+v", cfg)
 	}
 }
+
+// The environment name selects the agent gateway: with a custom API it must
+// not stay "prod", or a new agent would send its credentials there.
+func TestEnvironmentFollowsTheAPIURLOverride(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://api.incidentflow.io":        EnvProd,
+		"https://dev-api.incidentflow.io":    EnvDev,
+		"http://127.0.0.1:8020":              EnvLocal,
+		"http://localhost:9999":              EnvLocal,
+		"https://incidentflow.staging.corp":  EnvCustom,
+		"https://api.incidentflow.io.evil.x": EnvCustom,
+	} {
+		t.Run(url, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("INCIDENTFLOW_API_URL", url)
+			t.Setenv("INCIDENTFLOW_TOKEN", "token-from-env")
+			cfg, err := Load()
+			if err != nil || cfg.Env != want {
+				t.Errorf("env %q, want %q (%v)", cfg.Env, want, err)
+			}
+			if want == EnvCustom && GatewayURL(cfg.Env) != "" {
+				t.Error("a custom API has no default gateway")
+			}
+		})
+	}
+}

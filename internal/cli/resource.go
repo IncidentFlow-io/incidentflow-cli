@@ -72,6 +72,9 @@ type list struct {
 	paging  paging
 	// total: the server can count matches, so --count is offered.
 	total bool
+	// counted lists always report a total. A server that does not is older: it
+	// ignores limit and offset and cuts the list without saying so.
+	counted bool
 	// confirm lists filters an older server ignores silently. They are used
 	// only when the response says they were applied.
 	confirm []string
@@ -514,6 +517,13 @@ func (r *resource) runList(cmd *cobra.Command, op *openapi.Operation, params url
 		if err != nil {
 			return err
 		}
+		if l.counted && p.total == nil {
+			if v.all || offset > 0 {
+				return errs.New(errs.Unsupported, "unsupported_by_server",
+					"this IncidentFlow server cannot page through %s and does not say whether the list is complete; "+
+						"run the command without --all and --offset or update the server", l.noun)
+			}
+		}
 		if info.Limit == 0 {
 			w.doc = p.doc
 		}
@@ -528,6 +538,9 @@ func (r *resource) runList(cmd *cobra.Command, op *openapi.Operation, params url
 		}
 		info.Returned += len(fresh)
 		info.setMore(offset+received, received, p)
+		if l.counted && p.total == nil {
+			info.HasMore = nil
+		}
 
 		// Stop at the end, when enough is collected, and when a page brought
 		// nothing new: a server that repeats a page must not loop forever.

@@ -60,8 +60,10 @@ log system is queried.
 
 Causes and investigations need the investigations:read scope, knowledge needs
 knowledge:read. Sections left out are named in "omitted".
-"truncation" says what was cut to fit --max-bytes. Fields without a value are
-absent.`,
+"truncation.sections" lists the lists that were cut to fit --max-bytes, with
+their full size; a list that is not there is complete. Fields without a value
+are absent, and so is a title or recommendation that only repeats the one of
+the incident.`,
 			example: "  incidentflow incident context <incident-id>\n" +
 				"  incidentflow incident context <incident-id> --compact -o json",
 			op: "getIncidentContext", args: id,
@@ -121,7 +123,7 @@ absent.`,
 			use: "threads <incident-id>", short: "List linked Slack threads", op: "listIncidentSlackThreads", args: id,
 			compact: []string{"id", "channel_id", "thread_ts", "reason", "created_at"},
 			list: &list{
-				key: "items", noun: "Slack threads", id: "id",
+				key: "items", noun: "Slack threads", id: "id", limit: true, paging: pagingOffset, total: true, counted: true,
 				columns: []column{timeCol("LINKED", "created_at"), col("CHANNEL", "channel_id"), col("THREAD", "thread_ts"), col("REASON", "reason")},
 			},
 		}).command(),
@@ -129,7 +131,7 @@ absent.`,
 			use: "decisions <incident-id>", short: "List decisions found in Slack threads", op: "listIncidentSlackDecisions", args: id,
 			compact: []string{"id", "claim_type", "claim_text", "review_status", "message_at"},
 			list: &list{
-				key: "items", noun: "decisions", id: "id",
+				key: "items", noun: "decisions", id: "id", limit: true, paging: pagingOffset, total: true, counted: true,
 				columns: []column{timeCol("TIME", "message_at"), col("TYPE", "claim_type"), col("REVIEW", "review_status"), col("TEXT", "claim_text")},
 			},
 		}).command(),
@@ -137,7 +139,7 @@ absent.`,
 			use: "evidence <incident-id>", short: "List evidence that can support a Slack decision", op: "listIncidentSlackDecisionEvidence", args: id,
 			compact: []string{"evidence_id", "tool", "summary", "collected_at"},
 			list: &list{
-				key: "items", noun: "evidence items", id: "evidence_id",
+				key: "items", noun: "evidence items", id: "evidence_id", limit: true, paging: pagingOffset, total: true, counted: true,
 				columns: []column{col("ID", "evidence_id"), timeCol("COLLECTED", "collected_at"), col("TOOL", "tool"), col("SUMMARY", "summary")},
 			},
 		}).command(),

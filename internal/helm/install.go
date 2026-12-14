@@ -179,25 +179,24 @@ func (c *Client) Status(ctx context.Context, releaseName, namespace string) (*Re
 		Info      struct {
 			Status string `json:"status"`
 		} `json:"info"`
-		Chart struct {
-			Metadata struct {
-				Name       string `json:"name"`
-				Version    string `json:"version"`
-				AppVersion string `json:"appVersion"`
-			} `json:"metadata"`
-		} `json:"chart"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("parsing helm status: %w", err)
 	}
 
-	return &ReleaseStatus{
-		Name:         releaseName,
-		Namespace:    namespace,
-		Status:       raw.Info.Status,
-		Chart:        raw.Chart.Metadata.Name,
-		ChartVersion: raw.Chart.Metadata.Version,
-		AppVersion:   raw.Chart.Metadata.AppVersion,
-		Revision:     raw.Version,
-	}, nil
+	rs := &ReleaseStatus{Name: releaseName, Namespace: namespace, Status: raw.Info.Status, Revision: raw.Version}
+	// `helm status` does not print the chart. `get metadata` needs Helm 3.13;
+	// with an older Helm the version stays unknown, which is not an error.
+	out, err = exec.CommandContext(ctx, c.helmBin, c.clusterArgs([]string{
+		"get", "metadata", releaseName, "--namespace", namespace, "--output", "json",
+	})...).Output()
+	var meta struct {
+		Chart      string `json:"chart"`
+		Version    string `json:"version"`
+		AppVersion string `json:"appVersion"`
+	}
+	if err == nil && json.Unmarshal(out, &meta) == nil {
+		rs.Chart, rs.ChartVersion, rs.AppVersion = meta.Chart, meta.Version, meta.AppVersion
+	}
+	return rs, nil
 }

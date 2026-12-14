@@ -75,4 +75,4 @@ Against an older API the new commands answer with "not found" or `unsupported_by
 - Only personal keys work. Workspace keys are refused by the Public API.
 - Keys that already had `integrations:read` (reserved before) can now read the integration status.
 - The lists of Slack threads and decisions are capped by the server at 100 and 200 without saying so.
-- Windows is compiled in CI but not tested or released.
+- Windows is not released. CI is set up to smoke-test the binary there (`tests/smoke.sh`), but that job has not run yet.

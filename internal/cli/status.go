@@ -362,7 +362,7 @@ func checkIntegrations(ctx context.Context, client *api.Client) []doctorCheck {
 		}
 		switch {
 		case it.Connected:
-		case it.Status == "not_connected" && it.Detail == nil:
+		case (it.Status == "not_connected" || it.Status == "disconnected") && it.Detail == nil:
 			c.Status = checkSkipped
 		default:
 			c.Status = checkUnavailable

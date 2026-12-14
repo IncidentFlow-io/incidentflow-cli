@@ -16,8 +16,13 @@ env:
   GOWORK: "off"
 
 jobs:
+  # The tests run on every supported system.
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.0.0
@@ -33,6 +38,37 @@ jobs:
       # and the check that the generated command reference is current.
       - name: Test
         run: go test -race ./...
+      - name: Smoke-test the built binary
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -o bin/incidentflow ./cmd/incidentflow
+          sh tests/smoke.sh "$PWD/bin/incidentflow"
+      # The static binary has to work without glibc and without a home of its own.
+      - name: Smoke-test on Alpine
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network none -u 1000:1000 -v "$PWD:/src:ro" alpine:3.22 \
+            sh /src/tests/smoke.sh /src/bin/incidentflow
+
+  # There is no Windows release yet. The subprocess tests need Unix signals, so
+  # only the packages that differ per system and the built binary run here.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./internal/output ./internal/api ./internal/openapi
+      - name: Smoke-test the built binary
+        run: |
+          go build -trimpath -o bin/incidentflow.exe ./cmd/incidentflow
+          sh tests/smoke.sh "$PWD/bin/incidentflow.exe"
 
   build:
     runs-on: ubuntu-latest
@@ -43,7 +79,6 @@ jobs:
           - { goos: darwin, goarch: amd64 }
           - { goos: linux, goarch: arm64 }
           - { goos: linux, goarch: amd64 }
-          # Compiled only: there is no Windows release and no test run on it.
           - { goos: windows, goarch: amd64 }
     steps:
       - uses: actions/checkout@v7.0.1

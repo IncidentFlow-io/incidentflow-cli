@@ -488,7 +488,10 @@ func chartValues(opts Options, np NetworkPolicyPlan) map[string]any {
 		netpol["kubernetesAPIPorts"] = np.KubernetesAPIPorts
 	}
 	return map[string]any{
-		"clusterName":           opts.ClusterName,
+		"clusterName": opts.ClusterName,
+		// Without it the chart appends its own name to another release name,
+		// and the Deployment is not the one the plan and the checks look for.
+		"fullnameOverride":      opts.ReleaseName,
 		"credentialsSecretName": CredentialsSecretName,
 		"namespaceAllowlist":    opts.Namespaces,
 		"networkPolicy":         netpol,
@@ -564,6 +567,7 @@ func printHelmCommand(opts Options, kubeCtx string, np NetworkPolicyPlan) {
 		fmt.Fprintf(w, "    --version %s \\\n", opts.ChartVersion)
 	}
 	fmt.Fprintf(w, "    --set-string clusterName=%s \\\n", opts.ClusterName)
+	fmt.Fprintf(w, "    --set fullnameOverride=%s \\\n", opts.ReleaseName)
 	fmt.Fprintf(w, "    --set credentialsSecretName=%s \\\n", CredentialsSecretName)
 	fmt.Fprintf(w, "    --set 'namespaceAllowlist={%s}' \\\n", strings.Join(opts.Namespaces, ","))
 	fmt.Fprintf(w, "    --set agent.platformUrl=%s \\\n", opts.PlatformURL)

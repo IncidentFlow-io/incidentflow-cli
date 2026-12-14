@@ -20,9 +20,10 @@ Exit code 3 means nobody is logged in. Ask the user to run `incidentflow login`,
 - Add `--compact -o json`. One document on stdout, errors as JSON on stderr.
 - Filter on the server (`--status`, `--severity`, `--service`, `--since`), not with jq.
 - Pick fields with `--fields id,title,status`. `--compact` and `--fields` are alternatives.
+- Lists return one page of up to 100 items. Ask for `--limit 20` first, and read `pagination.has_more` before you say that a list is complete. `--all` is for exports.
 - To get only a number use `--count`. To get only ids use `-q`.
 - Go from small to large: summary, then context, then one evidence item. Do not start with a full timeline or all evidence.
-- jq makes what you read smaller; the CLI still downloads the whole response. Save a response to a file and query it again instead of repeating the request.
+- jq makes what you read smaller; the CLI still downloads the whole response. Save a response to a file and query it again instead of repeating the request. One token may send about 300 requests a minute.
 
 ## Investigate an incident
 
@@ -37,7 +38,7 @@ incidentflow incident context <incident-id> --compact -o json
 - `causes.confirmed`, `causes.suspected`, `causes.ruled_out`: report a suspected cause as a hypothesis, never as the cause.
 - `freshness`: when the data was last assessed, and whether events came after that.
 - `omitted`: sections left out because the key lacks a scope. Say so instead of claiming there is nothing.
-- `truncation`: how much was cut. Raise `--max-bytes` or use the detailed command.
+- `truncation.sections`: lists that were cut, with their full size. Raise `--max-bytes` or use the detailed command. Lists not named there are complete.
 
 ## Rules
 

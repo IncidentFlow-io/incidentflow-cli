@@ -108,7 +108,8 @@ var investigationSummary = &resource{
 	long: `Show the state, causes, evidence counts and next action of an investigation.
 
 Reads stored results only. A suspected cause is a hypothesis: it is never
-listed as confirmed. "active_pass" names a pass that is still running.`,
+listed as confirmed. "active_pass" names a pass that is still running
+and is absent when there is none.`,
 	op: "getInvestigationSummary", args: investigationID, compactParams: url.Values{},
 	text: printInvestigationSummary,
 }

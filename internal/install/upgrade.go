@@ -87,7 +87,11 @@ func (i *Installer) UpgradeAgent(ctx context.Context, opts UpgradeOptions) (*Upg
 	if target == "" {
 		target = "latest"
 	}
-	what := fmt.Sprintf("Upgrade release %s/%s in context %q from chart %s to %s", opts.Namespace, opts.ReleaseName, kubeCtx, before.ChartVersion, target)
+	from := ""
+	if before.ChartVersion != "" {
+		from = "from chart " + before.ChartVersion + " "
+	}
+	what := fmt.Sprintf("Upgrade release %s/%s in context %q %sto %s", opts.Namespace, opts.ReleaseName, kubeCtx, from, target)
 	if opts.DryRun {
 		output.Done("upgrade_dry_run_completed", what+".\nDry run: nothing was changed.", nil)
 		return res, nil

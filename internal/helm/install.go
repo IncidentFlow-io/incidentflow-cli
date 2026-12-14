@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 type InstallOptions struct {
@@ -66,6 +68,7 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 	}
 
 	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs(args)...)
+	interruptGracefully(cmd)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -74,6 +77,13 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 		return fmt.Errorf("helm upgrade failed:\n%s", scrub(string(out), opts.SecretSet))
 	}
 	return nil
+}
+
+// interruptGracefully lets helm record the release state when the CLI is
+// cancelled; killing it outright leaves the release in pending-upgrade.
+func interruptGracefully(cmd *exec.Cmd) {
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 20 * time.Second
 }
 
 // valuesDocument merges Values and SecretSet into one JSON values document,
@@ -135,6 +145,7 @@ func (c *Client) Uninstall(ctx context.Context, releaseName, namespace string) e
 	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs([]string{
 		"uninstall", releaseName, "--namespace", namespace,
 	})...)
+	interruptGracefully(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("helm uninstall failed:\n%s", string(out))

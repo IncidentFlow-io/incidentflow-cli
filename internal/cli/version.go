@@ -9,6 +9,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// Set at build time with -ldflags "-X .../internal/cli.Version=v1.2.3".
+var (
+	Version = "dev"
+	Commit  = ""
+	BuiltAt = ""
+)
+
 // buildInfo reads the module and VCS metadata the Go toolchain embeds in every
 // binary. It is a variable so tests can replace it.
 var buildInfo = debug.ReadBuildInfo
@@ -28,43 +35,76 @@ func resolveVersion() string {
 	if v := info.Main.Version; v != "" && v != "(devel)" {
 		return v
 	}
-	var rev string
-	var dirty bool
-	for _, s := range info.Settings {
-		switch s.Key {
-		case "vcs.revision":
-			rev = s.Value
-		case "vcs.modified":
-			dirty = s.Value == "true"
-		}
-	}
+	rev := vcsSetting(info, "vcs.revision")
 	if rev == "" {
 		return "dev"
 	}
-	if len(rev) > 7 {
-		rev = rev[:7]
-	}
-	v := "dev+" + rev
-	if dirty {
+	v := "dev+" + shortCommit(rev)
+	if vcsSetting(info, "vcs.modified") == "true" {
 		v += "-dirty"
 	}
 	return v
 }
 
+func vcsSetting(info *debug.BuildInfo, key string) string {
+	for _, s := range info.Settings {
+		if s.Key == key {
+			return s.Value
+		}
+	}
+	return ""
+}
+
+func shortCommit(rev string) string { return rev[:min(len(rev), 7)] }
+
+// buildMetadata returns the commit and build time. Without ldflags the commit
+// comes from the toolchain; the build time is then unknown and left empty.
+func buildMetadata() (commit, builtAt string) {
+	commit = Commit
+	if info, ok := buildInfo(); ok && commit == "" {
+		commit = vcsSetting(info, "vcs.revision")
+	}
+	return shortCommit(commit), BuiltAt
+}
+
+// versionInfo is the result of `version --output json`. go_version and
+// platform predate commit, built_at, os and arch and are kept for scripts.
+type versionInfo struct {
+	Version   string  `json:"version"`
+	Commit    *string `json:"commit"`
+	BuiltAt   *string `json:"built_at"`
+	OS        string  `json:"os"`
+	Arch      string  `json:"arch"`
+	GoVersion string  `json:"go_version"`
+	Platform  string  `json:"platform"`
+}
+
+func nullable(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 var versionCmd = &cobra.Command{
 	Use:   "version",
-	Short: "Print the CLI version",
+	Short: "Show CLI version",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		v := rootCmd.Version
 		if output.IsJSON() {
-			return output.JSON(map[string]string{
-				"version":    v,
-				"go_version": runtime.Version(),
-				"platform":   runtime.GOOS + "/" + runtime.GOARCH,
+			commit, builtAt := buildMetadata()
+			return output.JSON(versionInfo{
+				Version: v, Commit: nullable(commit), BuiltAt: nullable(builtAt),
+				OS: runtime.GOOS, Arch: runtime.GOARCH,
+				GoVersion: runtime.Version(), Platform: runtime.GOOS + "/" + runtime.GOARCH,
 			})
 		}
 		fmt.Fprintf(output.Out(), "incidentflow %s\n", v)
 		return nil
 	},
+}
+
+func init() {
+	annotate(versionCmd, effectAnnotation, effectLocal)
 }

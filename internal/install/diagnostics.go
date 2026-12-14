@@ -62,7 +62,7 @@ type DiagnosticsReport struct {
 
 	// ContextMismatch is set when the local kubeconfig context has a healthy
 	// agent but the platform does not see this cluster online — usually the
-	// wrong --context or --name.
+	// wrong --kube-context or --name.
 	ContextMismatch bool     `json:"context_mismatch"`
 	Findings        []string `json:"findings"`
 	Healthy         bool     `json:"healthy"`
@@ -159,7 +159,7 @@ func (i *Installer) Diagnose(ctx context.Context, opts DiagnosticsOptions) (*Dia
 		r.ContextMismatch = true
 		r.Findings = append(r.Findings, fmt.Sprintf(
 			"The platform sees %q online, but context %q has no release %q in namespace %q. "+
-				"The kubeconfig context is probably not this cluster — pass --context.",
+				"The kubeconfig context is probably not this cluster — pass --kube-context.",
 			opts.ClusterName, r.KubeContext, opts.ReleaseName, opts.Namespace))
 	case localHealthy && !r.Platform.OK:
 		r.ContextMismatch = true

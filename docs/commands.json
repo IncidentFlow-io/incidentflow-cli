@@ -1,0 +1,2708 @@
+{
+  "api_version": "1.1.0",
+  "groups": [
+    "Authentication",
+    "Platform",
+    "Operations",
+    "Automation"
+  ],
+  "global_flags": {
+    "debug": {
+      "type": "boolean",
+      "description": "Log HTTP requests to stderr"
+    },
+    "log-format": {
+      "type": "string",
+      "description": "Log format: text, json"
+    },
+    "no-color": {
+      "type": "boolean",
+      "description": "Disable colors"
+    },
+    "non-interactive": {
+      "type": "boolean",
+      "description": "Never prompt or open a browser"
+    },
+    "output": {
+      "type": "string",
+      "short": "o",
+      "default": "text",
+      "description": "Output format: text, json; lists also jsonl"
+    },
+    "profile": {
+      "type": "string",
+      "description": "IncidentFlow profile for this command"
+    },
+    "timeout": {
+      "type": "duration",
+      "description": "Limit for the whole command, e.g. 30s"
+    }
+  },
+  "commands": [
+    {
+      "command": "login",
+      "description": "Authenticate with IncidentFlow",
+      "usage": "incidentflow login [flags]",
+      "read_only": false,
+      "side_effects": "creates a server session and saves credentials on this computer",
+      "arguments": [],
+      "flags": {
+        "env": {
+          "type": "string",
+          "default": "prod",
+          "description": "Environment (prod, dev, local)"
+        },
+        "token-stdin": {
+          "type": "boolean",
+          "description": "Read a Personal API Key from stdin (CI/scripts)"
+        },
+        "workspace": {
+          "type": "string",
+          "description": "Workspace slug (with --token-stdin)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication",
+      "long": "Authenticate with IncidentFlow using browser-based device login.\n\nOpens a browser to the IncidentFlow login page. If you are not yet signed in,\nthe existing Google SSO flow handles authentication. After signing in, approve\nthe CLI access request. Credentials are saved automatically.\n\nFor CI and scripts, pass a Personal API Key on stdin instead:\n\n  incidentflow login --token-stdin < \"$TOKEN_FILE\"\n\nor skip login and set INCIDENTFLOW_API_TOKEN.\n\nWith --profile, the login is saved in that profile, which is created when it\ndoes not exist.\n\nExamples:\n  incidentflow login              # production (default)\n  incidentflow login --env dev    # dev environment\n  incidentflow login --env local  # localhost\n  incidentflow login --profile dev --env dev"
+    },
+    {
+      "command": "logout",
+      "description": "Revoke the current session",
+      "usage": "incidentflow logout [flags]",
+      "read_only": false,
+      "side_effects": "revokes the server session and deletes credentials from this computer",
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication",
+      "long": "Revoke the CLI session on the server and remove local credentials.\n\nFor browser logins the server session is revoked (DELETE\n/api/v1/auth/sessions/current), which also invalidates the refresh token.\nLocal credentials are removed even if the server cannot be reached.\nA Personal API key is only removed locally; revoke it in the web app."
+    },
+    {
+      "command": "whoami",
+      "description": "Show current authenticated user",
+      "usage": "incidentflow whoami [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "api_operations": [
+        "getIdentity"
+      ],
+      "group": "Authentication"
+    },
+    {
+      "command": "profile list",
+      "description": "List profiles",
+      "usage": "incidentflow profile list [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication"
+    },
+    {
+      "command": "profile current",
+      "description": "Print the profile in use",
+      "usage": "incidentflow profile current [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication"
+    },
+    {
+      "command": "profile show",
+      "description": "Show a profile without its credentials",
+      "usage": "incidentflow profile show [profile] [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "profile",
+          "required": false
+        }
+      ],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication"
+    },
+    {
+      "command": "profile add",
+      "description": "Create a profile",
+      "usage": "incidentflow profile add <profile> [flags]",
+      "read_only": false,
+      "side_effects": "creates a file in ~/.incidentflow",
+      "arguments": [
+        {
+          "name": "profile",
+          "required": true
+        }
+      ],
+      "flags": {
+        "api-url": {
+          "type": "string",
+          "description": "API URL of a self-hosted IncidentFlow, instead of --env"
+        },
+        "app-url": {
+          "type": "string",
+          "description": "Web app URL that belongs to --api-url"
+        },
+        "env": {
+          "type": "string",
+          "default": "prod",
+          "description": "Environment: prod, dev, local"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication",
+      "examples": "  incidentflow profile add dev --env dev\n  incidentflow login --profile dev"
+    },
+    {
+      "command": "profile use",
+      "description": "Choose the profile used by default",
+      "usage": "incidentflow profile use <profile> [flags]",
+      "read_only": false,
+      "side_effects": "changes the default profile of this computer",
+      "arguments": [
+        {
+          "name": "profile",
+          "required": true
+        }
+      ],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication"
+    },
+    {
+      "command": "profile remove",
+      "description": "Delete a profile and its stored credentials",
+      "usage": "incidentflow profile remove <profile> [flags]",
+      "read_only": false,
+      "side_effects": "deletes the profile's stored credentials from this computer",
+      "arguments": [
+        {
+          "name": "profile",
+          "required": true
+        }
+      ],
+      "flags": {
+        "yes": {
+          "type": "boolean",
+          "short": "y",
+          "description": "Skip the confirmation prompt (required without a terminal)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Authentication",
+      "long": "Delete a profile and its stored credentials from this computer.\n\nThis does not end the session on the server. To do that as well, run\n  incidentflow logout --profile <profile>\nfirst."
+    },
+    {
+      "command": "status",
+      "description": "Show the connection, account and workspace in use",
+      "usage": "incidentflow status [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "api_operations": [
+        "getIdentity"
+      ],
+      "group": "Platform",
+      "long": "Show the connection, account and workspace in use. Makes one request.\n\nExits non-zero when the API cannot be reached or rejects the credentials; with\n--output json the status document is printed in that case too."
+    },
+    {
+      "command": "integration list",
+      "description": "List integrations and their state",
+      "usage": "incidentflow integration list [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "integrations:read"
+      ],
+      "api_operations": [
+        "getIntegrationStatus"
+      ],
+      "group": "Platform",
+      "long": "List integrations and their state, as last recorded by IncidentFlow.\n\nThis does not contact the integrations: LAST CHECKED says how old the state is."
+    },
+    {
+      "command": "integration status",
+      "description": "Show the state of one integration",
+      "usage": "incidentflow integration status <integration> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "integration",
+          "required": true
+        }
+      ],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "integrations:read"
+      ],
+      "api_operations": [
+        "getIntegrationStatus"
+      ],
+      "group": "Platform",
+      "examples": "  incidentflow integration status grafana"
+    },
+    {
+      "command": "doctor",
+      "description": "Diagnose configuration and connectivity",
+      "usage": "incidentflow doctor [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "cluster": {
+          "type": "string",
+          "description": "Check the agent of this cluster as well"
+        },
+        "kube-context": {
+          "type": "string",
+          "description": "Kubeconfig context to use (default: current context)"
+        },
+        "local": {
+          "type": "boolean",
+          "description": "Check only the configuration on this computer"
+        },
+        "namespace": {
+          "type": "string",
+          "default": "incidentflow-agent",
+          "description": "Agent namespace, with --cluster"
+        },
+        "platform": {
+          "type": "boolean",
+          "description": "Check only the API, login and integrations"
+        },
+        "release": {
+          "type": "string",
+          "default": "incidentflow-k8s-agent",
+          "description": "Agent Helm release, with --cluster"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Platform",
+      "long": "Diagnose configuration and connectivity. Only reads, never repairs.\n\nBy default checks the CLI configuration, the platform and the integrations.\nKubernetes is checked only with --cluster: nothing else needs a kubeconfig or\nHelm. Exits 12 when a required check fails. Problems of optional parts, such\nas an integration, give the status \"degraded\" and exit 0.",
+      "examples": "  incidentflow doctor\n  incidentflow doctor --cluster prod-eks --kube-context prod"
+    },
+    {
+      "command": "incident list",
+      "description": "List incidents in the current workspace",
+      "usage": "incidentflow incident list [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "all": {
+          "type": "boolean",
+          "description": "Fetch every page"
+        },
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "count": {
+          "type": "boolean",
+          "description": "Print only the number of matches"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "description": "Sort direction: asc, desc"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "from": {
+          "type": "date-time",
+          "description": "Opened at or after this RFC 3339 time"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of incidents"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of incidents to skip"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        },
+        "range": {
+          "type": "string",
+          "enum": [
+            "24h",
+            "7d",
+            "30d",
+            "all"
+          ],
+          "description": "Opened within: 24h, 7d, 30d, all"
+        },
+        "search": {
+          "type": "string",
+          "description": "Text to search for"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "sev1",
+            "sev2",
+            "sev3",
+            "unknown"
+          ],
+          "description": "Severity: sev1, sev2, sev3, unknown"
+        },
+        "since": {
+          "type": "string",
+          "description": "Opened within this duration before now, e.g. 90m, 24h, 7d"
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "started",
+            "updated",
+            "severity",
+            "duration"
+          ],
+          "description": "Sort by: started, updated, severity, duration"
+        },
+        "source": {
+          "type": "string",
+          "description": "Provider, e.g. alertmanager"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "resolved",
+            "open",
+            "critical",
+            "attention"
+          ],
+          "description": "Status: active, resolved, open, critical, attention"
+        },
+        "to": {
+          "type": "date-time",
+          "description": "Opened before this RFC 3339 time"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "listIncidents"
+      ],
+      "compact_fields": [
+        "id",
+        "title",
+        "status",
+        "severity",
+        "primary_service_ref",
+        "environment",
+        "opened_at",
+        "last_event_at",
+        "needs_attention",
+        "investigation_count"
+      ],
+      "group": "Operations",
+      "long": "List incidents in the current workspace, most recently active first.\n\nFilters run on the server. If the server does not support one of them the\ncommand fails instead of printing an unfiltered list.\n\nTime filters select by the moment an incident was opened (opened_at), as the\ninterval from <= opened_at < to. --since 6h is the same as --from six hours ago.",
+      "examples": "  incidentflow incident list --status active --severity sev1\n  incidentflow incident list --since 24h --compact -o json\n  incidentflow incident list --status active --count\n  incidentflow incident list --status active -q | xargs -n1 incidentflow incident summary"
+    },
+    {
+      "command": "incident get",
+      "description": "Show one incident",
+      "usage": "incidentflow incident get <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "getIncident"
+      ],
+      "compact_fields": [
+        "id",
+        "title",
+        "status",
+        "severity",
+        "environment",
+        "primary_service_ref",
+        "opened_at",
+        "resolved_at",
+        "last_event_at",
+        "summary_current"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "incident summary",
+      "description": "Show the state, causes and next action",
+      "usage": "incidentflow incident summary <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "getIncidentContext"
+      ],
+      "group": "Operations",
+      "long": "Show the state, causes and next action of an incident.\n\nA short form of `incident context` without signals, decisions and knowledge.\nReads stored results only: it never starts an investigation."
+    },
+    {
+      "command": "incident context",
+      "description": "Show everything needed to act on an incident",
+      "usage": "incidentflow incident context <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "max-bytes": {
+          "type": "integer",
+          "minimum": 3072,
+          "maximum": 65536,
+          "description": "Size limit of the document (default 16384, --compact 8192)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "getIncidentContext"
+      ],
+      "group": "Operations",
+      "long": "Show everything needed to act on an incident, in one request.\n\nIncludes the affected resources, confirmed and suspected causes, investigations\nwith evidence counts, primary signals, decisions and related knowledge. Only\nstored data is read: no investigation is started and no cluster, dashboard or\nlog system is queried.\n\nCauses and investigations need the investigations:read scope, knowledge needs\nknowledge:read. Sections left out are named in \"omitted\".\n\"truncation\" says what was cut to fit --max-bytes. Fields without a value are\nabsent.",
+      "examples": "  incidentflow incident context <incident-id>\n  incidentflow incident context <incident-id> --compact -o json"
+    },
+    {
+      "command": "incident timeline",
+      "description": "List events of an incident",
+      "usage": "incidentflow incident timeline <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Maximum number of events, up to 1000"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "getIncidentTimeline"
+      ],
+      "compact_fields": [
+        "event_id",
+        "occurred_at",
+        "event_name",
+        "event_category",
+        "service_ref"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "incident classifications",
+      "description": "List classifier decisions",
+      "usage": "incidentflow incident classifications <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum number of classifications, up to 200"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "listIncidentClassifications"
+      ],
+      "compact_fields": [
+        "id",
+        "category",
+        "priority_suggestion",
+        "needs_deep_investigation",
+        "confidence",
+        "reason_codes",
+        "created_at"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "incident review",
+      "description": "Show the human review and its evidence",
+      "usage": "incidentflow incident review <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "getIncidentEvalReview"
+      ],
+      "compact_fields": [
+        "incident_id",
+        "latest_evaluation",
+        "latest_classification.category",
+        "latest_classification.confidence"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "incident memory",
+      "description": "Show the saved incident memory",
+      "usage": "incidentflow incident memory <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "getIncidentMemory"
+      ],
+      "compact_fields": [
+        "id",
+        "investigation_id",
+        "title",
+        "status",
+        "text",
+        "updated_at"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "incident slack threads",
+      "description": "List linked Slack threads",
+      "usage": "incidentflow incident slack threads <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "listIncidentSlackThreads"
+      ],
+      "compact_fields": [
+        "id",
+        "channel_id",
+        "thread_ts",
+        "reason",
+        "created_at"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "incident slack decisions",
+      "description": "List decisions found in Slack threads",
+      "usage": "incidentflow incident slack decisions <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "listIncidentSlackDecisions"
+      ],
+      "compact_fields": [
+        "id",
+        "claim_type",
+        "claim_text",
+        "review_status",
+        "message_at"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "incident slack evidence",
+      "description": "List evidence that can support a Slack decision",
+      "usage": "incidentflow incident slack evidence <incident-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "incident-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "incidents:read"
+      ],
+      "api_operations": [
+        "listIncidentSlackDecisionEvidence"
+      ],
+      "compact_fields": [
+        "evidence_id",
+        "tool",
+        "summary",
+        "collected_at"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "investigation list",
+      "description": "List investigations in the current workspace",
+      "usage": "incidentflow investigation list [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "all": {
+          "type": "boolean",
+          "description": "Fetch every page"
+        },
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "count": {
+          "type": "boolean",
+          "description": "Print only the number of matches"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "description": "Sort direction: asc, desc"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "incident": {
+          "type": "uuid",
+          "description": "Investigations of this incident ID"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of investigations"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "needs-attention": {
+          "type": "boolean",
+          "description": "Only investigations that need a person (=false: only others)"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "Number of investigations to skip"
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Outcome"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        },
+        "range": {
+          "type": "string",
+          "enum": [
+            "24h",
+            "7d",
+            "30d",
+            "all"
+          ],
+          "description": "Started within: 24h, 7d, 30d, all"
+        },
+        "search": {
+          "type": "string",
+          "description": "Text to search for"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "severity": {
+          "type": "string",
+          "description": "Severity"
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "updated",
+            "started",
+            "ttu",
+            "severity"
+          ],
+          "description": "Sort by: updated, started, ttu, severity"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "triaging",
+            "investigating",
+            "monitoring",
+            "resolved",
+            "failed"
+          ],
+          "description": "Status: queued, triaging, investigating, monitoring, resolved, failed"
+        },
+        "trigger": {
+          "type": "string",
+          "description": "What started it"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "all",
+            "active",
+            "attention",
+            "resolved",
+            "inconclusive"
+          ],
+          "description": "Predefined selection: all, active, attention, resolved, inconclusive"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "listInvestigations"
+      ],
+      "compact_fields": [
+        "id",
+        "incident_id",
+        "title",
+        "status",
+        "outcome",
+        "severity",
+        "service",
+        "needs_attention",
+        "summary",
+        "evidence_count",
+        "queued_at",
+        "assessed_at"
+      ],
+      "group": "Operations",
+      "examples": "  incidentflow investigation list --needs-attention\n  incidentflow investigation list --incident <incident-id> --compact -o json"
+    },
+    {
+      "command": "investigation get",
+      "description": "Show one investigation with its assessment",
+      "usage": "incidentflow investigation get <investigation-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "getInvestigation"
+      ],
+      "compact_fields": [
+        "id",
+        "incident_id",
+        "status",
+        "title",
+        "severity",
+        "needs_attention",
+        "impact_level",
+        "confidence_level",
+        "summary",
+        "recommended_action",
+        "stop_reason",
+        "queued_at",
+        "assessed_at",
+        "resolved_at"
+      ],
+      "group": "Operations",
+      "long": "Show one investigation with its assessment.\n\nJSON output includes the first 20 evidence items and the last 20 events with\ntheir data and can be large. Prefer `investigation summary` or --compact."
+    },
+    {
+      "command": "investigation summary",
+      "description": "Show the state, causes and next action",
+      "usage": "incidentflow investigation summary <investigation-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "getInvestigationSummary"
+      ],
+      "group": "Operations",
+      "long": "Show the state, causes, evidence counts and next action of an investigation.\n\nReads stored results only. A suspected cause is a hypothesis: it is never\nlisted as confirmed. \"active_pass\" names a pass that is still running."
+    },
+    {
+      "command": "investigation evidence",
+      "description": "List evidence, or show one item with its data",
+      "usage": "incidentflow investigation evidence <investigation-id> [evidence-id] [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        },
+        {
+          "name": "evidence-id",
+          "required": false
+        }
+      ],
+      "flags": {
+        "all": {
+          "type": "boolean",
+          "description": "Fetch every page"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "count": {
+          "type": "boolean",
+          "description": "Print only the number of matches"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of evidence items"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Number of evidence items to skip"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "listInvestigationEvidence",
+        "getInvestigationEvidence"
+      ],
+      "compact_fields": [
+        "evidence_id",
+        "tool",
+        "kind",
+        "status",
+        "summary",
+        "collected_at"
+      ],
+      "group": "Operations",
+      "examples": "  incidentflow investigation evidence <investigation-id>\n  incidentflow investigation evidence <investigation-id> E03 -o json"
+    },
+    {
+      "command": "investigation timeline",
+      "description": "List the latest events of an investigation",
+      "usage": "incidentflow investigation timeline <investigation-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "after": {
+          "type": "string",
+          "description": "Events after this cursor"
+        },
+        "before": {
+          "type": "string",
+          "description": "Events before this cursor"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum number of events, up to 200"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        },
+        "window": {
+          "type": "string",
+          "enum": [
+            "head",
+            "latest"
+          ],
+          "description": "Which end to read (default latest): head, latest"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "listInvestigationEvents"
+      ],
+      "compact_fields": [
+        "id",
+        "type",
+        "summary",
+        "occurred_at"
+      ],
+      "group": "Operations",
+      "long": "List the latest events of an investigation, oldest first.\n\n--before and --after take \"page.first_cursor\" and \"page.last_cursor\" of a\nprevious JSON result."
+    },
+    {
+      "command": "investigation graph",
+      "description": "Show the event graph",
+      "usage": "incidentflow investigation graph <investigation-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "mermaid": {
+          "type": "boolean",
+          "description": "Print a Mermaid flowchart"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "getInvestigationGraph"
+      ],
+      "compact_fields": [
+        "investigation_id",
+        "nodes.id",
+        "nodes.type",
+        "nodes.label",
+        "nodes.summary",
+        "edges.source",
+        "edges.target",
+        "edges.relation",
+        "truncated",
+        "warnings"
+      ],
+      "group": "Operations",
+      "long": "Show the event graph: what happened, what was checked and what followed.\n\n--mermaid prints a diagram for Markdown documents."
+    },
+    {
+      "command": "investigation node",
+      "description": "Show one graph node with its data and connections",
+      "usage": "incidentflow investigation node <investigation-id> <node-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        },
+        {
+          "name": "node-id",
+          "required": true
+        }
+      ],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "getInvestigationGraph"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "investigation wait",
+      "description": "Wait until an investigation has an answer",
+      "usage": "incidentflow investigation wait <investigation-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "interval": {
+          "type": "duration",
+          "default": "5s",
+          "description": "First delay between requests; grows up to 30s"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "getInvestigationSummary"
+      ],
+      "group": "Operations",
+      "long": "Wait until an investigation has an answer, then print its summary.\n\nThe answer is ready when the investigation is assessed and no pass is running,\nor when it is resolved. \"monitoring\" is not a final state, but it has an\nassessment. Exits 1 if the investigation failed and 9 when --timeout (default\n10m) passes first.",
+      "examples": "  incidentflow investigation wait <investigation-id> --timeout 120s -o json"
+    },
+    {
+      "command": "investigation watch",
+      "description": "Print events of an investigation as they arrive",
+      "usage": "incidentflow investigation watch <investigation-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "interval": {
+          "type": "duration",
+          "default": "5s",
+          "description": "First delay between requests; grows up to 30s"
+        }
+      },
+      "output_formats": [
+        "text",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "investigations:read"
+      ],
+      "api_operations": [
+        "listInvestigationEvents"
+      ],
+      "group": "Operations",
+      "long": "Print events of an investigation as they arrive, as text or JSON lines.\n\nStarts with the latest events and ends when the investigation is resolved or\nfailed, at --timeout, or with Ctrl+C."
+    },
+    {
+      "command": "investigation recheck",
+      "description": "Check again whether the problem is still there",
+      "usage": "incidentflow investigation recheck <investigation-id> [flags]",
+      "read_only": false,
+      "side_effects": "starts a background pass that reads live cluster state and updates the investigation",
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "yes": {
+          "type": "boolean",
+          "short": "y",
+          "description": "Skip the confirmation prompt (required without a terminal)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "investigations:run"
+      ],
+      "api_operations": [
+        "recheckInvestigation"
+      ],
+      "group": "Operations",
+      "long": "Check again whether the problem is still there.\n\nStarts a background pass that reads the current state of the affected\nresources and updates the investigation.\n\nThe request is recorded with your account. It is sent once and never retried.\nIf a pass is already running, nothing is started and the command exits 6.\nUse `investigation wait` for the result.",
+      "examples": "  incidentflow investigation recheck <investigation-id> --yes && incidentflow investigation wait <investigation-id>"
+    },
+    {
+      "command": "investigation continue",
+      "description": "Collect more evidence and reassess",
+      "usage": "incidentflow investigation continue <investigation-id> [flags]",
+      "read_only": false,
+      "side_effects": "starts a background pass that collects evidence, may use the AI model and updates the assessment",
+      "arguments": [
+        {
+          "name": "investigation-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "reason": {
+          "type": "string",
+          "description": "What to look for, saved with the request (up to 1000 characters)"
+        },
+        "yes": {
+          "type": "boolean",
+          "short": "y",
+          "description": "Skip the confirmation prompt (required without a terminal)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "investigations:run"
+      ],
+      "api_operations": [
+        "continueInvestigation"
+      ],
+      "group": "Operations",
+      "long": "Collect more evidence and reassess.\n\nStarts a background pass that collects additional evidence, may call the AI\nmodel of the workspace, and updates the assessment.\n\nThe request is recorded with your account. It is sent once and never retried.\nIf a pass is already running, nothing is started and the command exits 6.\nUse `investigation wait` for the result.",
+      "examples": "  incidentflow investigation continue <investigation-id> --yes && incidentflow investigation wait <investigation-id>"
+    },
+    {
+      "command": "knowledge search",
+      "description": "Search documents by meaning or words",
+      "usage": "incidentflow knowledge search <query> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "query",
+          "required": true
+        }
+      ],
+      "flags": {
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Maximum number of documents, up to 50"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "hybrid",
+            "keyword"
+          ],
+          "description": "Search by meaning or by words: hybrid, keyword"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "type": {
+          "type": "array",
+          "enum": [
+            "knowledge",
+            "runbook",
+            "incident",
+            "rca",
+            "postmortem",
+            "deployment"
+          ],
+          "description": "Document types, comma-separated: knowledge, runbook, incident, rca, postmortem, deployment"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "api_operations": [
+        "searchKnowledge"
+      ],
+      "compact_fields": [
+        "id",
+        "type",
+        "title",
+        "service",
+        "score",
+        "updated_at",
+        "preview"
+      ],
+      "group": "Operations",
+      "long": "Search documents by meaning or words, best match first.\n\nReturns short previews; use `knowledge get` for the full document. A score is\nonly comparable within one result list. If the search index is down the command\nexits 10 instead of reporting that nothing was found.",
+      "examples": "  incidentflow knowledge search \"CrashLoopBackOff\" --limit 5\n  incidentflow knowledge search OOMKilled --mode keyword --compact -o json"
+    },
+    {
+      "command": "knowledge get",
+      "description": "Show one document",
+      "usage": "incidentflow knowledge get <knowledge-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "knowledge-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "markdown"
+      ],
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "api_operations": [
+        "getKnowledge"
+      ],
+      "compact_fields": [
+        "id",
+        "type",
+        "title",
+        "service",
+        "cluster",
+        "namespace",
+        "severity",
+        "status",
+        "tags",
+        "updated_at",
+        "review.state",
+        "text"
+      ],
+      "group": "Operations",
+      "long": "Show one document. --output markdown prints only its text."
+    },
+    {
+      "command": "knowledge list",
+      "description": "List documents",
+      "usage": "incidentflow knowledge list [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "all": {
+          "type": "boolean",
+          "description": "Fetch every page"
+        },
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Short JSON for scripts and AI agents"
+        },
+        "count": {
+          "type": "boolean",
+          "description": "Print only the number of matches"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "description": "Sort direction: asc, desc"
+        },
+        "fields": {
+          "type": "string",
+          "description": "Keep only these fields, comma-separated; nested as a.b"
+        },
+        "include-archived": {
+          "type": "boolean",
+          "description": "Include archived documents"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of documents"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "Number of documents to skip"
+        },
+        "provenance": {
+          "type": "array",
+          "enum": [
+            "synthetic",
+            "learned",
+            "authored",
+            "imported"
+          ],
+          "description": "Origin: synthetic, learned, authored, imported"
+        },
+        "quiet": {
+          "type": "boolean",
+          "short": "q",
+          "description": "Print only full IDs, one per line"
+        },
+        "review": {
+          "type": "array",
+          "enum": [
+            "reviewed",
+            "changes_requested",
+            "stale",
+            "unreviewed"
+          ],
+          "description": "Review state: reviewed, changes_requested, stale, unreviewed"
+        },
+        "search": {
+          "type": "string",
+          "description": "Words in the title or text"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "severity": {
+          "type": "string",
+          "description": "Severity"
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "updated",
+            "created",
+            "title",
+            "applied",
+            "retrieved",
+            "last_used"
+          ],
+          "description": "Sort by: updated, created, title, applied, retrieved, last_used"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status"
+        },
+        "tag": {
+          "type": "array",
+          "description": "Tags, comma-separated"
+        },
+        "type": {
+          "type": "array",
+          "enum": [
+            "knowledge",
+            "runbook",
+            "incident",
+            "rca",
+            "postmortem",
+            "deployment"
+          ],
+          "description": "Document types, comma-separated: knowledge, runbook, incident, rca, postmortem, deployment"
+        },
+        "updated": {
+          "type": "string",
+          "enum": [
+            "7d",
+            "30d",
+            "90d",
+            "all"
+          ],
+          "description": "Updated within: 7d, 30d, 90d, all"
+        },
+        "usage": {
+          "type": "string",
+          "enum": [
+            "applied",
+            "retrieved_only",
+            "unused"
+          ],
+          "description": "Use by investigations: applied, retrieved_only, unused"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "api_operations": [
+        "listKnowledge"
+      ],
+      "compact_fields": [
+        "id",
+        "type",
+        "title",
+        "service",
+        "tags",
+        "updated_at"
+      ],
+      "group": "Operations"
+    },
+    {
+      "command": "knowledge create",
+      "description": "Create a document",
+      "usage": "incidentflow knowledge create [flags]",
+      "read_only": false,
+      "side_effects": "stores a new document in the workspace's private knowledge",
+      "arguments": [],
+      "flags": {
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "document-id": {
+          "type": "string",
+          "description": "Stable ID of your own; required for incident documents"
+        },
+        "dry-run": {
+          "type": "boolean",
+          "description": "Check the document without saving it; -o json prints the request"
+        },
+        "file": {
+          "type": "string",
+          "short": "f",
+          "required": true,
+          "description": "Markdown file, or - for stdin (required)"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "severity": {
+          "type": "string",
+          "description": "Severity"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status"
+        },
+        "tag": {
+          "type": "array",
+          "description": "Tags, comma-separated"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "knowledge",
+            "runbook",
+            "incident",
+            "rca",
+            "postmortem"
+          ],
+          "description": "Type: knowledge, runbook, incident, rca, postmortem (default knowledge)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "knowledge:write"
+      ],
+      "api_operations": [
+        "createKnowledge"
+      ],
+      "group": "Operations",
+      "long": "Create a document in the private knowledge of the current workspace.\n\nNever overwrites: if the document exists already, the command exits 6.",
+      "examples": "  incidentflow knowledge create --title \"EKS DNS troubleshooting\" --type runbook --file runbook.md\n  cat runbook.md | incidentflow knowledge create --title \"Kubernetes troubleshooting\" --file -"
+    },
+    {
+      "command": "knowledge update",
+      "description": "Replace the text of a document",
+      "usage": "incidentflow knowledge update <knowledge-id> [flags]",
+      "read_only": false,
+      "side_effects": "replaces the text of a document in the workspace's private knowledge",
+      "arguments": [
+        {
+          "name": "knowledge-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "dry-run": {
+          "type": "boolean",
+          "description": "Print what would change without saving"
+        },
+        "file": {
+          "type": "string",
+          "short": "f",
+          "required": true,
+          "description": "Markdown file, or - for stdin (required)"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "severity": {
+          "type": "string",
+          "description": "Severity"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status"
+        },
+        "tag": {
+          "type": "array",
+          "description": "Tags, comma-separated"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "knowledge:write",
+        "knowledge:read"
+      ],
+      "api_operations": [
+        "updateKnowledge",
+        "getKnowledge"
+      ],
+      "group": "Operations",
+      "long": "Replace the text of a document, and the fields given as flags or front matter.\nOther fields keep their values.\n\nIf somebody else changed the document in the meantime, nothing is saved and the\ncommand exits 6. For a file made with `knowledge export` that means any change\nsince the export.",
+      "examples": "  incidentflow knowledge export <knowledge-id> --file runbook.md\n  incidentflow knowledge diff <knowledge-id> --file runbook.md\n  incidentflow knowledge update <knowledge-id> --file runbook.md"
+    },
+    {
+      "command": "knowledge export",
+      "description": "Write a document as a Markdown file",
+      "usage": "incidentflow knowledge export <knowledge-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "knowledge-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "file": {
+          "type": "string",
+          "short": "f",
+          "description": "Write to this file instead of stdout"
+        },
+        "force": {
+          "type": "boolean",
+          "description": "Overwrite an existing file"
+        }
+      },
+      "output_formats": [
+        "text",
+        "markdown"
+      ],
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "api_operations": [
+        "getKnowledge"
+      ],
+      "group": "Operations",
+      "long": "Write a document as Markdown with its fields as front matter, to stdout or\n--file. The result can be edited and passed to `knowledge update`."
+    },
+    {
+      "command": "knowledge validate",
+      "description": "Check a document file without sending it",
+      "usage": "incidentflow knowledge validate [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "document-id": {
+          "type": "string",
+          "description": "Stable ID of your own; required for incident documents"
+        },
+        "file": {
+          "type": "string",
+          "short": "f",
+          "required": true,
+          "description": "Markdown file, or - for stdin (required)"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "severity": {
+          "type": "string",
+          "description": "Severity"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status"
+        },
+        "tag": {
+          "type": "array",
+          "description": "Tags, comma-separated"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "knowledge",
+            "runbook",
+            "incident",
+            "rca",
+            "postmortem"
+          ],
+          "description": "Type: knowledge, runbook, incident, rca, postmortem (default knowledge)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Operations",
+      "long": "Check a document file against the limits of the API. Works offline.\n\nExits 2 when the document is invalid; with --output json the report is printed\nin that case too."
+    },
+    {
+      "command": "knowledge diff",
+      "description": "Compare a file with the stored document",
+      "usage": "incidentflow knowledge diff <knowledge-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "knowledge-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "cluster": {
+          "type": "string",
+          "description": "Cluster"
+        },
+        "file": {
+          "type": "string",
+          "short": "f",
+          "required": true,
+          "description": "Markdown file, or - for stdin (required)"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Kubernetes namespace"
+        },
+        "service": {
+          "type": "string",
+          "description": "Service"
+        },
+        "severity": {
+          "type": "string",
+          "description": "Severity"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status"
+        },
+        "tag": {
+          "type": "array",
+          "description": "Tags, comma-separated"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "api_operations": [
+        "getKnowledge"
+      ],
+      "group": "Operations",
+      "long": "Show what `knowledge update` with the same arguments would change."
+    },
+    {
+      "command": "logs sources",
+      "description": "List log sources and their limits",
+      "usage": "incidentflow logs sources [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations"
+    },
+    {
+      "command": "logs query",
+      "description": "Read log lines from one source",
+      "usage": "incidentflow logs query <source-id> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "source-id",
+          "required": true
+        }
+      ],
+      "flags": {
+        "cluster": {
+          "type": "string",
+          "description": "Only this cluster"
+        },
+        "container": {
+          "type": "string",
+          "description": "Only this container"
+        },
+        "contains": {
+          "type": "array",
+          "description": "Text the line must contain; repeatable"
+        },
+        "environment": {
+          "type": "string",
+          "description": "Only this environment"
+        },
+        "excludes": {
+          "type": "array",
+          "description": "Text the line must not contain; repeatable"
+        },
+        "level": {
+          "type": "array",
+          "description": "Log levels, comma-separated"
+        },
+        "limit": {
+          "type": "integer",
+          "default": "100",
+          "description": "Maximum number of lines, up to 500"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Only this namespace"
+        },
+        "pod": {
+          "type": "string",
+          "description": "Only this pod"
+        },
+        "service": {
+          "type": "string",
+          "description": "Only this service"
+        },
+        "since": {
+          "type": "string",
+          "default": "15m",
+          "description": "Time range before now, e.g. 5m, 1h"
+        },
+        "workload": {
+          "type": "string",
+          "description": "Only this workload"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations",
+      "long": "Read log lines from one source, newest first.\n\n--contains and --excludes match plain text, not expressions. Limits come from\nthe source: see `incidentflow logs sources`.",
+      "examples": "  incidentflow logs query <source-id> --namespace payments --since 15m --contains timeout\n  incidentflow logs query <source-id> --pod api-7d9f --limit 50 -o jsonl"
+    },
+    {
+      "command": "cluster install",
+      "description": "Install IncidentFlow Agent into a Kubernetes cluster",
+      "usage": "incidentflow cluster install [flags]",
+      "aliases": [
+        "connect"
+      ],
+      "read_only": false,
+      "side_effects": "registers the cluster and installs a Helm release in the selected Kubernetes context",
+      "arguments": [],
+      "flags": {
+        "chart": {
+          "type": "string",
+          "default": "oci://ghcr.io/incidentflow-io/charts/incidentflow-k8s-agent",
+          "description": "Helm chart reference"
+        },
+        "chart-version": {
+          "type": "string",
+          "description": "Helm chart version (default: latest)"
+        },
+        "diff": {
+          "type": "boolean",
+          "description": "Force helm diff (error if helm-diff plugin is missing)"
+        },
+        "display-name": {
+          "type": "string",
+          "description": "Human-readable display name"
+        },
+        "dry-run": {
+          "type": "boolean",
+          "description": "Show plan and exit without making any changes"
+        },
+        "gateway-cidr": {
+          "type": "array",
+          "description": "Gateway egress CIDRs for the NetworkPolicy (default: resolved from the gateway host)"
+        },
+        "gateway-url": {
+          "type": "string",
+          "description": "Agent gateway WebSocket URL as seen from inside the cluster (default: the logged-in environment's gateway)"
+        },
+        "kube-context": {
+          "type": "string",
+          "description": "Kubeconfig context to use (default: current context)"
+        },
+        "kubernetes-api-cidr": {
+          "type": "array",
+          "description": "Kubernetes API CIDRs for the NetworkPolicy (default: read from default/kubernetes)"
+        },
+        "kubernetes-api-port": {
+          "type": "array",
+          "description": "Kubernetes API ports for the NetworkPolicy (default: read from default/kubernetes, e.g. 443,6443)"
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "description": "Cluster name (required)"
+        },
+        "namespace": {
+          "type": "string",
+          "default": "incidentflow-agent",
+          "description": "Kubernetes namespace"
+        },
+        "namespaces": {
+          "type": "array",
+          "description": "Namespaces the agent may read, comma-separated (required), e.g. default,payments"
+        },
+        "network-policy": {
+          "type": "boolean",
+          "default": "true",
+          "description": "Restrict agent egress to the gateway and Kubernetes API (off by default for --env local)"
+        },
+        "no-diff": {
+          "type": "boolean",
+          "description": "Skip helm diff even if plugin is installed"
+        },
+        "platform-url": {
+          "type": "string",
+          "description": "Platform API URL as seen from inside the cluster (default: the logged-in environment's; host.docker.internal for --env local)"
+        },
+        "print-command": {
+          "type": "boolean",
+          "description": "Print the equivalent helm command (contains no secrets)"
+        },
+        "release": {
+          "type": "string",
+          "default": "incidentflow-k8s-agent",
+          "description": "Helm release name"
+        },
+        "yes": {
+          "type": "boolean",
+          "short": "y",
+          "description": "Skip the confirmation prompt (required without a terminal)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations",
+      "long": "Install IncidentFlow Agent into a Kubernetes cluster.\n\nThe target is the kubeconfig context given with --kube-context, or the current\ncontext if omitted. The plan shows the context and API server before anything\nchanges. Without a terminal (CI, AI agents, --output json) --yes is required."
+    },
+    {
+      "command": "cluster status",
+      "description": "Show status of registered clusters",
+      "usage": "incidentflow cluster status [cluster] [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "cluster",
+          "required": false
+        }
+      ],
+      "flags": {
+        "name": {
+          "type": "string",
+          "description": "Cluster name (optional, lists all if omitted)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations"
+    },
+    {
+      "command": "cluster uninstall",
+      "description": "Remove the IncidentFlow Agent Helm release from a cluster",
+      "usage": "incidentflow cluster uninstall [flags]",
+      "read_only": false,
+      "side_effects": "removes a Helm release from the selected Kubernetes context; with --revoke-credentials also deregisters the cluster",
+      "arguments": [],
+      "flags": {
+        "kube-context": {
+          "type": "string",
+          "description": "Kubeconfig context to use (default: current context)"
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "description": "Cluster name (required)"
+        },
+        "namespace": {
+          "type": "string",
+          "default": "incidentflow-agent",
+          "description": "Kubernetes namespace"
+        },
+        "release": {
+          "type": "string",
+          "default": "incidentflow-k8s-agent",
+          "description": "Helm release name"
+        },
+        "revoke-credentials": {
+          "type": "boolean",
+          "description": "Also deregister the cluster from IncidentFlow"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations",
+      "long": "Remove the IncidentFlow Agent Helm release from a Kubernetes cluster.\n\nThis only changes the cluster selected by --kube-context (or the current context).\nThe cluster stays registered in IncidentFlow until you run\n  incidentflow cluster deregister --name <name>\nor pass --revoke-credentials here. If deregistration fails, the command exits\nnon-zero even though the Helm release was removed."
+    },
+    {
+      "command": "cluster deregister",
+      "description": "Remove a cluster from IncidentFlow and revoke its agent credentials",
+      "usage": "incidentflow cluster deregister [flags]",
+      "read_only": false,
+      "side_effects": "removes the cluster from IncidentFlow and revokes its agent credentials",
+      "arguments": [],
+      "flags": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "description": "Cluster name (required)"
+        },
+        "yes": {
+          "type": "boolean",
+          "short": "y",
+          "description": "Skip the confirmation prompt (required without a terminal)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations",
+      "long": "Remove a cluster from IncidentFlow and revoke its agent credentials.\n\nThis does not touch Kubernetes: an agent still running in the cluster loses\naccess and stops reporting. Remove it with\n  incidentflow cluster uninstall --name <name> --kube-context <context>"
+    },
+    {
+      "command": "cluster diagnose",
+      "description": "Run diagnostics on a cluster agent",
+      "usage": "incidentflow cluster diagnose [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "kube-context": {
+          "type": "string",
+          "description": "Kubeconfig context to use (default: current context)"
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "description": "Cluster name (required)"
+        },
+        "namespace": {
+          "type": "string",
+          "default": "incidentflow-agent",
+          "description": "Kubernetes namespace"
+        },
+        "release": {
+          "type": "string",
+          "default": "incidentflow-k8s-agent",
+          "description": "Helm release name"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations",
+      "long": "Run diagnostics on a cluster agent.\n\nCombines checks from the local kubeconfig context (Helm release, deployment,\npods, warning events) with what the IncidentFlow platform reports. Each check\nnames its source, and the report flags a likely wrong --kube-context.\nExits non-zero when the agent is not healthy."
+    },
+    {
+      "command": "cluster list",
+      "description": "List registered clusters",
+      "usage": "incidentflow cluster list [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations"
+    },
+    {
+      "command": "cluster get",
+      "description": "Show one registered cluster",
+      "usage": "incidentflow cluster get <cluster> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "cluster",
+          "required": true
+        }
+      ],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations"
+    },
+    {
+      "command": "cluster upgrade",
+      "description": "Upgrade the agent of a cluster to another chart version",
+      "usage": "incidentflow cluster upgrade <cluster> [flags]",
+      "read_only": false,
+      "side_effects": "upgrades a Helm release in the selected Kubernetes context",
+      "arguments": [
+        {
+          "name": "cluster",
+          "required": true
+        }
+      ],
+      "flags": {
+        "chart": {
+          "type": "string",
+          "default": "oci://ghcr.io/incidentflow-io/charts/incidentflow-k8s-agent",
+          "description": "Helm chart reference"
+        },
+        "chart-version": {
+          "type": "string",
+          "description": "Helm chart version (default: latest)"
+        },
+        "dry-run": {
+          "type": "boolean",
+          "description": "Check everything and exit without changing anything"
+        },
+        "kube-context": {
+          "type": "string",
+          "description": "Kubeconfig context to use (default: current context)"
+        },
+        "namespace": {
+          "type": "string",
+          "default": "incidentflow-agent",
+          "description": "Kubernetes namespace"
+        },
+        "release": {
+          "type": "string",
+          "default": "incidentflow-k8s-agent",
+          "description": "Helm release name"
+        },
+        "yes": {
+          "type": "boolean",
+          "short": "y",
+          "description": "Skip the confirmation prompt (required without a terminal)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations",
+      "long": "Upgrade the agent of a cluster to another chart version.\n\nWorks on the Helm release in the kubeconfig context given with --kube-context,\nor in the current context, and keeps its values and credentials. Check that the\ncontext is the cluster you name: the plan shows it before anything changes.\nIf the upgrade fails, the error says how to go back.",
+      "examples": "  incidentflow cluster upgrade prod-eks --kube-context prod --dry-run\n  incidentflow cluster upgrade prod-eks --kube-context prod --chart-version 0.4.2"
+    },
+    {
+      "command": "cluster wait",
+      "description": "Wait until the agent of a cluster is connected",
+      "usage": "incidentflow cluster wait <cluster> [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "cluster",
+          "required": true
+        }
+      ],
+      "flags": {
+        "interval": {
+          "type": "duration",
+          "default": "5s",
+          "description": "First delay between requests; grows up to 30s"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "requires_browser_login": true,
+      "group": "Operations",
+      "long": "Wait until the agent of a cluster is connected. Reads only the platform, so it\nneeds no kubeconfig. Exits 9 when --timeout (default 5m) passes first."
+    },
+    {
+      "command": "api",
+      "description": "Read any published API operation",
+      "usage": "incidentflow api [operation] [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "operation",
+          "required": false
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Print the JSON on one line"
+        },
+        "param": {
+          "type": "array",
+          "description": "Parameter as key=value; repeatable"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Automation",
+      "long": "Read any published API operation and print its JSON response unchanged.\n\nWithout an argument, lists the operations. Only read operations of the\npublished Public API can be called; paths, hosts and write operations are not\naccepted. Use the dedicated commands for changes.",
+      "examples": "  incidentflow api\n  incidentflow api listIncidents --param status=active --param limit=5\n  incidentflow api getIncident --param incident_id=<incident-id> | jq .title"
+    },
+    {
+      "command": "schema",
+      "description": "Describe commands for scripts and AI agents",
+      "usage": "incidentflow schema [command]... [flags]",
+      "read_only": true,
+      "arguments": [
+        {
+          "name": "command",
+          "required": false
+        }
+      ],
+      "flags": {
+        "compact": {
+          "type": "boolean",
+          "description": "Short description on one line"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Automation",
+      "long": "Describe commands for scripts and AI agents. Works offline and without login.\n\nWithout arguments, lists every command. With a command, prints its arguments,\nflags, allowed values, required API key scopes, side effects and JSON fields.\n--compact leaves out descriptions and the types of the response fields.",
+      "examples": "  incidentflow schema -o json\n  incidentflow schema incident list --compact -o json"
+    },
+    {
+      "command": "skill list",
+      "description": "List the skills in this CLI and where they go",
+      "usage": "incidentflow skill list [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Automation"
+    },
+    {
+      "command": "skill status",
+      "description": "Show where the skill is installed",
+      "usage": "incidentflow skill status [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {
+        "project": {
+          "type": "boolean",
+          "description": "Use the current directory instead of the home directory"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Automation"
+    },
+    {
+      "command": "skill install",
+      "description": "Install or update the skill for one agent",
+      "usage": "incidentflow skill install [flags]",
+      "read_only": false,
+      "side_effects": "writes the skill files into the agent's skill directory on this computer",
+      "arguments": [],
+      "flags": {
+        "project": {
+          "type": "boolean",
+          "description": "Use the current directory instead of the home directory"
+        },
+        "target": {
+          "type": "string",
+          "required": true,
+          "description": "Agent to install for: claude, codex"
+        },
+        "yes": {
+          "type": "boolean",
+          "short": "y",
+          "description": "Skip the confirmation prompt (required without a terminal)"
+        }
+      },
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Automation",
+      "long": "Install or update the skill for one agent.\n\n  claude   ~/.claude/skills/incidentflow\n  codex    ~/.agents/skills/incidentflow\n\nWith --project, the same directory below the current one. Files that you have\nchanged are replaced only after a confirmation.",
+      "examples": "  incidentflow skill install --target claude\n  incidentflow skill install --target codex --project"
+    },
+    {
+      "command": "version",
+      "description": "Show CLI version",
+      "usage": "incidentflow version [flags]",
+      "read_only": true,
+      "arguments": [],
+      "flags": {},
+      "output_formats": [
+        "text",
+        "json"
+      ],
+      "required_scopes": [],
+      "group": "Automation"
+    }
+  ]
+}

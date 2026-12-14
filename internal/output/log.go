@@ -2,12 +2,13 @@ package output
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/incidentflow/incidentflow-cli/internal/errs"
 )
 
 // Structured logs follow the IncidentFlow platform standard
@@ -60,7 +61,7 @@ func SetLogFormat(format string) error {
 	case LogFormatJSON:
 		jsonLogs = true
 	default:
-		return fmt.Errorf("unknown log format %q — valid values: text, json", format)
+		return errs.Usage("unknown log format %q — valid values: text, json", format)
 	}
 	return nil
 }

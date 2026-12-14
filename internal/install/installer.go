@@ -289,6 +289,9 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	var (
 		registered *api.RegisteredAgent
 		tokenID    string
+		// cleanup outlives a cancelled command: Ctrl+C must not leave a
+		// usable registration token or agent credentials behind.
+		cleanup = context.WithoutCancel(ctx)
 		// rollback undoes a registration this run created, so a failed
 		// install never leaves live agent credentials behind.
 		rollback = func(string) {}
@@ -321,7 +324,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 
 		registered, err = i.API.RegisterAgent(ctx, tokenResp.RegistrationToken, opts.ClusterName, opts.InstallerVersion)
 		if err != nil {
-			i.revokeToken(ctx, tokenID)
+			i.revokeToken(cleanup, tokenID)
 			return nil, err
 		}
 		output.RegisterSecret(registered.AgentToken)
@@ -335,7 +338,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 					reason, opts.ClusterName, opts.ClusterName))
 				return
 			}
-			if _, derr := i.API.DeregisterCluster(ctx, opts.ClusterName); derr != nil {
+			if _, derr := i.API.DeregisterCluster(cleanup, opts.ClusterName); derr != nil {
 				output.Warn(fmt.Sprintf("Could not roll back the registration of %q: %s\nRun:\n  incidentflow cluster deregister --name %s",
 					opts.ClusterName, derr, opts.ClusterName))
 				return
@@ -370,7 +373,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 
 	if err := i.Kube.WaitForDeployment(ctx, opts.Namespace, opts.ReleaseName, timeout); err != nil {
 		return nil, fmt.Errorf(
-			"agent was installed but deployment did not become ready.\n\nRun:\n  incidentflow cluster diagnose --name %s --context %s",
+			"agent was installed but deployment did not become ready.\n\nRun:\n  incidentflow cluster diagnose --name %s --kube-context %s",
 			opts.ClusterName, kubeCtx,
 		)
 	}
@@ -380,7 +383,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	agentStatus, err := i.pollUntilOnline(ctx, opts.ClusterName, timeout)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"agent was installed but did not become Online.\n\nRun:\n  incidentflow cluster diagnose --name %s --context %s",
+			"agent was installed but did not become Online.\n\nRun:\n  incidentflow cluster diagnose --name %s --kube-context %s",
 			opts.ClusterName, kubeCtx,
 		)
 	}

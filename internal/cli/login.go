@@ -13,6 +13,7 @@ import (
 
 	"github.com/incidentflow/incidentflow-cli/internal/api"
 	"github.com/incidentflow/incidentflow-cli/internal/config"
+	"github.com/incidentflow/incidentflow-cli/internal/errs"
 	"github.com/incidentflow/incidentflow-cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -28,36 +29,31 @@ the CLI access request. Credentials are saved automatically.
 
 For CI and scripts, pass a Personal API Key on stdin instead:
 
-  incidentflow login --workspace myworkspace --token-stdin < "$TOKEN_FILE"
+  incidentflow login --token-stdin < "$TOKEN_FILE"
 
-or skip login and set INCIDENTFLOW_TOKEN and INCIDENTFLOW_WORKSPACE.
+or skip login and set INCIDENTFLOW_API_TOKEN.
+
+With --profile, the login is saved in that profile, which is created when it
+does not exist.
 
 Examples:
   incidentflow login              # production (default)
   incidentflow login --env dev    # dev environment
-  incidentflow login --env local  # localhost`,
+  incidentflow login --env local  # localhost
+  incidentflow login --profile dev --env dev`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		envName, _ := cmd.Flags().GetString("env")
 		tokenFlag, _ := cmd.Flags().GetString("token")
 		workspaceFlag, _ := cmd.Flags().GetString("workspace")
 
-		envCfg, err := config.EnvURLs(envName)
+		cfg, err := loginTarget(cmd)
 		if err != nil {
 			return err
 		}
 
-		cfg, _ := config.Load()
-		if cfg == nil {
-			cfg = &config.Config{}
-		}
-		cfg.Env = envName
-		cfg.AppURL = envCfg.AppURL
-		cfg.APIURL = envCfg.APIURL
-
 		tokenStdin, _ := cmd.Flags().GetBool("token-stdin")
 		if tokenStdin {
 			if tokenFlag != "" {
-				return fmt.Errorf("use either --token or --token-stdin, not both")
+				return errs.Usage("use either --token or --token-stdin, not both")
 			}
 			t, err := readTokenStdin()
 			if err != nil {
@@ -68,11 +64,37 @@ Examples:
 
 		// Personal API key login for CI / scripts.
 		if tokenFlag != "" {
-			return loginWithToken(cfg, tokenFlag, workspaceFlag)
+			return loginWithToken(cmd.Context(), cfg, tokenFlag, workspaceFlag)
 		}
 
-		return loginWithDevice(cfg)
+		if output.NonInteractive() {
+			return errs.New(errs.Unauthenticated, "interaction_required",
+				"browser login needs a person. In scripts use --token-stdin or set INCIDENTFLOW_API_TOKEN")
+		}
+		return loginWithDevice(cmd.Context(), cfg)
 	},
+}
+
+// loginTarget is the profile to log in to, without its current credentials.
+// The default profile keeps its original behaviour: production unless --env
+// says otherwise. A named profile keeps the target it was created with.
+func loginTarget(cmd *cobra.Command) (*config.Config, error) {
+	name, _, err := config.ActiveProfile()
+	if err != nil {
+		return nil, err
+	}
+	env, _ := cmd.Flags().GetString("env")
+	if name != config.DefaultProfile && config.ProfileExists(name) && !cmd.Flags().Changed("env") {
+		return config.ReadProfile(name)
+	}
+	if !config.ProfileExists(name) && !cmd.Flags().Changed("env") {
+		return nil, errs.Usage("profile %q does not exist. Name its environment to create it:\n  incidentflow login --profile %s --env <prod|dev|local>", name, name)
+	}
+	urls, err := config.EnvURLs(env)
+	if err != nil {
+		return nil, errs.Wrap(errs.InvalidArgument, "invalid_argument", err)
+	}
+	return config.NewProfile(name, urls, env), nil
 }
 
 // Overridden in tests.
@@ -83,11 +105,10 @@ var (
 )
 
 // loginWithDevice runs the browser-based device login flow.
-func loginWithDevice(cfg *config.Config) error {
+func loginWithDevice(ctx context.Context, cfg *config.Config) error {
 	client := api.NewClient(cfg.APIURL, "", "")
 
 	// 1. Start device session.
-	ctx := context.Background()
 	start, err := client.DeviceStart(ctx)
 	if err != nil {
 		return fmt.Errorf("could not start login session: %w", err)
@@ -114,17 +135,24 @@ func loginWithDevice(cfg *config.Config) error {
 	deadline := time.Now().Add(time.Duration(start.ExpiresIn) * time.Second)
 
 	for time.Now().Before(deadline) {
-		time.Sleep(interval)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
 
 		resp, err := client.DevicePoll(ctx, start.DeviceCode)
 		if err != nil {
 			switch {
 			case api.IsCode(err, "device_code_expired"):
-				return fmt.Errorf("login timed out. Run:\n  incidentflow login")
+				return errs.New(errs.Timeout, "device_code_expired", "login timed out. Run:\n  incidentflow login")
 			case api.IsCode(err, "device_code_denied"):
-				return fmt.Errorf("authorization was denied in the browser")
+				return errs.New(errs.PermissionDenied, "device_code_denied", "authorization was denied in the browser")
 			case api.IsCode(err, "invalid_device_code"), api.IsCode(err, "device_code_invalid_state"):
-				return fmt.Errorf("login session is no longer valid. Run:\n  incidentflow login")
+				return errs.New(errs.Unauthenticated, "invalid_device_code", "login session is no longer valid. Run:\n  incidentflow login")
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			// transient network or server error — keep polling
 			continue
@@ -152,24 +180,25 @@ func loginWithDevice(cfg *config.Config) error {
 		return nil
 	}
 
-	return fmt.Errorf("login timed out. Run:\n  incidentflow login")
+	return errs.New(errs.Timeout, "device_code_expired", "login timed out. Run:\n  incidentflow login")
 }
 
 // loginWithToken logs in with a Personal API Key (if_pat_...) — for CI and
 // scripts. Personal API keys have no refresh token.
-func loginWithToken(cfg *config.Config, token, workspace string) error {
-	if workspace == "" {
-		if !output.Interactive() {
-			return fmt.Errorf("--workspace is required when logging in with a token non-interactively")
-		}
-		workspace = prompt("Workspace slug: ")
-	}
-
+func loginWithToken(ctx context.Context, cfg *config.Config, token, workspace string) error {
 	output.RegisterSecret(token)
-	client := api.NewClient(cfg.APIURL, token, workspace)
-	whoami, err := client.WhoAmI(context.Background())
+	id, err := api.NewClient(cfg.APIURL, token, workspace).Identity(ctx)
 	if err != nil {
-		return fmt.Errorf("login failed: %w\n\nMake sure your token is correct.", err)
+		return fmt.Errorf("login failed: %w\n\nMake sure the key is correct and belongs to %s", err, cfg.APIURL)
+	}
+	// The server decides which workspace a key belongs to.
+	switch {
+	case id.Workspace != nil && workspace != "" && workspace != id.Workspace.Slug && workspace != id.Workspace.Name && workspace != id.Workspace.ID:
+		return errs.New(errs.InvalidArgument, "workspace_mismatch", "the key belongs to workspace %q, not %q", id.Workspace.Slug, workspace)
+	case id.Workspace != nil:
+		workspace = id.Workspace.Slug
+	case workspace == "":
+		return errs.Usage("--workspace is required: the server did not say which workspace the key belongs to")
 	}
 
 	cfg.SetCredentials(token, "", workspace)
@@ -177,7 +206,7 @@ func loginWithToken(cfg *config.Config, token, workspace string) error {
 		return fmt.Errorf("saving config: %w", err)
 	}
 
-	reportLogin(cfg, whoami.Email, "token")
+	reportLogin(cfg, id.User.Email, "token")
 	return nil
 }
 
@@ -187,6 +216,9 @@ func reportLogin(cfg *config.Config, email, method string) {
 		msg += fmt.Sprintf("\n✓ Workspace: %s", cfg.Workspace)
 	}
 	msg += fmt.Sprintf("\n✓ Environment: %s (%s)", cfg.Env, cfg.APIURL)
+	if cfg.Profile() != config.DefaultProfile {
+		msg += "\n✓ Profile: " + cfg.Profile()
+	}
 	output.Done("login_succeeded", msg, output.Fields{
 		"email": email, "workspace": cfg.Workspace, "environment": cfg.Env,
 		"api_url": cfg.APIURL, "method": method,
@@ -208,14 +240,14 @@ func readTokenStdin() (string, error) {
 	}
 	token := strings.TrimSpace(string(b))
 	if token == "" {
-		return "", fmt.Errorf("no token on stdin")
+		return "", errs.Usage("no token on stdin")
 	}
 	return token, nil
 }
 
 var logoutCmd = &cobra.Command{
 	Use:   "logout",
-	Short: "Revoke the CLI session and remove local credentials",
+	Short: "Revoke the current session",
 	Long: `Revoke the CLI session on the server and remove local credentials.
 
 For browser logins the server session is revoked (DELETE
@@ -223,7 +255,13 @@ For browser logins the server session is revoked (DELETE
 Local credentials are removed even if the server cannot be reached.
 A Personal API key is only removed locally; revoke it in the web app.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load()
+		// Only what is saved: a token from the environment is not ours to
+		// revoke, and environment overrides must not end up in the file.
+		name, _, err := config.ActiveProfile()
+		if err != nil {
+			return err
+		}
+		cfg, err := config.ReadProfile(name)
 		if err != nil {
 			return err
 		}
@@ -231,7 +269,7 @@ A Personal API key is only removed locally; revoke it in the web app.`,
 		res := logoutResult{LoggedOut: true}
 		if cfg.Token != "" && cfg.RefreshToken != "" {
 			res.RevokeAttempted = true
-			if err := revokeSession(cfg); err != nil {
+			if err := revokeSession(cmd.Context(), cfg); err != nil {
 				output.Warn(fmt.Sprintf("Could not revoke the session on the server: %s\n"+
 					"The refresh token may stay valid on the server until it expires.", err))
 			} else {
@@ -247,6 +285,11 @@ A Personal API key is only removed locally; revoke it in the web app.`,
 			return err
 		}
 		output.Done("logout_succeeded", "Logged out", nil)
+		for _, v := range []string{"INCIDENTFLOW_TOKEN", "INCIDENTFLOW_API_TOKEN"} {
+			if os.Getenv(v) != "" {
+				output.Warn(v + " is still set and will be used by the next command")
+			}
+		}
 		if output.IsJSON() {
 			return output.JSON(res)
 		}
@@ -263,13 +306,13 @@ type logoutResult struct {
 // revokeSession revokes the server session. Access tokens are short-lived,
 // so an expired one is refreshed first: otherwise most logouts would get 401
 // and leave the session (and its refresh token) alive.
-func revokeSession(cfg *config.Config) error {
+func revokeSession(ctx context.Context, cfg *config.Config) error {
 	if err := cfg.CheckTokenBinding(); err != nil {
 		return err // never send the token to a host it was not issued for
 	}
 	client := api.NewClient(cfg.APIURL, cfg.Token, cfg.Workspace).
 		WithRefresh(cfg.RefreshToken, func(api.TokenPair) error { return nil })
-	return client.RevokeSession(context.Background())
+	return client.RevokeSession(ctx)
 }
 
 var whoamiCmd = &cobra.Command{
@@ -280,33 +323,38 @@ var whoamiCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if !cfg.IsAuthenticated() {
-			return fmt.Errorf("not logged in. Run:\n  incidentflow login")
+		if err := cfg.RequireAuth(); err != nil {
+			return err
 		}
 
 		client, err := api.NewClientFromConfig(cfg)
 		if err != nil {
 			return err
 		}
-		whoami, err := client.WhoAmI(context.Background())
+		id, err := client.Identity(cmd.Context())
 		if err != nil {
 			return err
 		}
+		who := briefIdentity(id, cfg)
 
 		if output.IsJSON() {
-			return output.JSON(map[string]string{
-				"email":       whoami.Email,
-				"name":        whoami.Name,
-				"workspace":   cfg.Workspace,
+			return output.JSON(map[string]any{
+				"email":       who.Email,
+				"name":        id.User.Name,
+				"workspace":   who.Workspace,
 				"environment": cfg.Env,
 				"app_url":     cfg.AppURL,
 				"api_url":     cfg.APIURL,
+				"profile":     cfg.Profile(),
+				"auth_type":   who.AuthType,
+				"role":        who.Role,
+				"scopes":      who.Scopes,
 			})
 		}
 
 		w := output.Out()
-		fmt.Fprintf(w, "Email:       %s\n", whoami.Email)
-		fmt.Fprintf(w, "Workspace:   %s\n", cfg.Workspace)
+		fmt.Fprintf(w, "Email:       %s\n", who.Email)
+		fmt.Fprintf(w, "Workspace:   %s\n", who.Workspace)
 		fmt.Fprintf(w, "Environment: %s\n", cfg.Env)
 		fmt.Fprintf(w, "App URL:     %s\n", cfg.AppURL)
 		fmt.Fprintf(w, "API URL:     %s\n", cfg.APIURL)
@@ -315,6 +363,13 @@ var whoamiCmd = &cobra.Command{
 }
 
 func init() {
+	annotate(loginCmd, effectAnnotation, effectWrite)
+	annotate(loginCmd, sideEffects, "creates a server session and saves credentials on this computer")
+	annotate(logoutCmd, effectAnnotation, effectWrite)
+	annotate(logoutCmd, sideEffects, "revokes the server session and deletes credentials from this computer")
+	annotate(whoamiCmd, effectAnnotation, effectRead)
+	annotate(whoamiCmd, operationAnnotation, "getIdentity")
+	annotate(whoamiCmd, outputAnnotation, "email,name,workspace,environment,app_url,api_url,profile,auth_type,role,scopes")
 	loginCmd.Flags().String("env", config.EnvProd, "Environment (prod, dev, local)")
 	loginCmd.Flags().String("workspace", "", "Workspace slug (with --token-stdin)")
 	loginCmd.Flags().Bool("token-stdin", false, "Read a Personal API Key from stdin (CI/scripts)")
@@ -345,9 +400,18 @@ func openBrowser(url string) error {
 	return exec.Command(cmd, args...).Start()
 }
 
-func prompt(label string) string {
+// prompt reads one line from the terminal and gives up on cancellation.
+func prompt(ctx context.Context, label string) (string, error) {
 	fmt.Fprint(output.Err(), label)
-	reader := bufio.NewReader(os.Stdin)
-	line, _ := reader.ReadString('\n')
-	return strings.TrimSpace(line)
+	lines := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		lines <- strings.TrimSpace(line)
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case line := <-lines:
+		return line, nil
+	}
 }

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/url"
 	"time"
+
+	"github.com/incidentflow/incidentflow-cli/internal/errs"
 )
 
 // ErrClusterNotFound is returned when no cluster in the workspace matches a name.
-var ErrClusterNotFound = errors.New("cluster not found")
+var ErrClusterNotFound error = &errs.Error{Kind: errs.NotFound, Code: "cluster_not_found", Err: errors.New("cluster not found")}
 
 // ClusterSummary mirrors AgentClusterSummary from
 // GET /api/v1/agents/clusters on platform-api.

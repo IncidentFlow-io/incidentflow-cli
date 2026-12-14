@@ -2,12 +2,12 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/incidentflow/incidentflow-cli/internal/api"
 	"github.com/incidentflow/incidentflow-cli/internal/config"
+	"github.com/incidentflow/incidentflow-cli/internal/errs"
 	"github.com/incidentflow/incidentflow-cli/internal/helm"
 	"github.com/incidentflow/incidentflow-cli/internal/install"
 	"github.com/incidentflow/incidentflow-cli/internal/kube"
@@ -15,17 +15,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var clusterCmd = &cobra.Command{
-	Use:   "cluster",
-	Short: "Manage Kubernetes clusters",
-}
+var clusterCmd = group("cluster", "Manage Kubernetes clusters")
 
 var clusterInstallCmd = &cobra.Command{
-	Use:   "install",
-	Short: "Install IncidentFlow Agent into a Kubernetes cluster",
+	Use:     "install",
+	Aliases: []string{"connect"},
+	Short:   "Install IncidentFlow Agent into a Kubernetes cluster",
 	Long: `Install IncidentFlow Agent into a Kubernetes cluster.
 
-The target is the kubeconfig context given with --context, or the current
+The target is the kubeconfig context given with --kube-context, or the current
 context if omitted. The plan shows the context and API server before anything
 changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -38,7 +36,7 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 		chartRef, _ := flags.GetString("chart")
 		chartVersion, _ := flags.GetString("chart-version")
 		releaseName, _ := flags.GetString("release")
-		kubeContext, _ := flags.GetString("context")
+		kubeContext := kubeContextFlag(cmd)
 		yes, _ := flags.GetBool("yes")
 		dryRun, _ := flags.GetBool("dry-run")
 		forceDiff, _ := flags.GetBool("diff")
@@ -73,7 +71,7 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 			return err
 		}
 
-		result, err := installer.InstallCluster(context.Background(), install.Options{
+		result, err := installer.InstallCluster(cmd.Context(), install.Options{
 			ClusterName:        name,
 			DisplayName:        displayName,
 			Namespace:          namespace,
@@ -109,10 +107,17 @@ changes. Without a terminal (CI, AI agents, --output json) --yes is required.`,
 }
 
 var clusterStatusCmd = &cobra.Command{
-	Use:   "status",
+	Use:   "status [cluster]",
 	Short: "Show status of registered clusters",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
+		if len(args) == 1 {
+			if name != "" {
+				return errs.Usage("name the cluster once: as an argument or with --name")
+			}
+			name = args[0]
+		}
 
 		cfg, err := requireAuth()
 		if err != nil {
@@ -125,7 +130,7 @@ var clusterStatusCmd = &cobra.Command{
 		}
 
 		if name != "" {
-			status, err := client.GetAgentStatus(context.Background(), name)
+			status, err := client.GetAgentStatus(cmd.Context(), name)
 			if err != nil {
 				return err
 			}
@@ -136,7 +141,7 @@ var clusterStatusCmd = &cobra.Command{
 			return nil
 		}
 
-		clusters, err := client.ListClusters(context.Background())
+		clusters, err := client.ListClusters(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -176,7 +181,7 @@ var clusterUninstallCmd = &cobra.Command{
 	Short: "Remove the IncidentFlow Agent Helm release from a cluster",
 	Long: `Remove the IncidentFlow Agent Helm release from a Kubernetes cluster.
 
-This only changes the cluster selected by --context (or the current context).
+This only changes the cluster selected by --kube-context (or the current context).
 The cluster stays registered in IncidentFlow until you run
   incidentflow cluster deregister --name <name>
 or pass --revoke-credentials here. If deregistration fails, the command exits
@@ -185,7 +190,7 @@ non-zero even though the Helm release was removed.`,
 		name, _ := cmd.Flags().GetString("name")
 		namespace, _ := cmd.Flags().GetString("namespace")
 		releaseName, _ := cmd.Flags().GetString("release")
-		kubeContext, _ := cmd.Flags().GetString("context")
+		kubeContext := kubeContextFlag(cmd)
 		revoke, _ := cmd.Flags().GetBool("revoke-credentials")
 
 		cfg, err := requireAuth()
@@ -218,12 +223,12 @@ non-zero even though the Helm release was removed.`,
 		res := uninstallResult{ClusterName: name, KubeContext: kubeClient.ContextName()}
 		// A missing release means the agent is already gone from this cluster;
 		// that must not stop --revoke-credentials from deregistering it.
-		if _, statusErr := helmClient.Status(context.Background(), releaseName, namespace); statusErr != nil {
+		if _, statusErr := helmClient.Status(cmd.Context(), releaseName, namespace); statusErr != nil {
 			res.HelmReleaseAbsent = true
 			output.Info(fmt.Sprintf("No Helm release %q in namespace %s (context %s); nothing to remove from Kubernetes.",
 				releaseName, namespace, res.KubeContext))
 		} else {
-			if err := helmClient.Uninstall(context.Background(), releaseName, namespace); err != nil {
+			if err := helmClient.Uninstall(cmd.Context(), releaseName, namespace); err != nil {
 				return err
 			}
 			res.HelmReleaseRemoved = true
@@ -233,7 +238,7 @@ non-zero even though the Helm release was removed.`,
 
 		var deregErr error
 		if revoke {
-			deregErr = deregister(apiClient, name, &res)
+			deregErr = deregister(cmd.Context(), apiClient, name, &res)
 		} else {
 			output.Info(fmt.Sprintf("\nCluster %s is still registered in IncidentFlow. To remove it:\n  incidentflow cluster deregister --name %s", name, name))
 		}
@@ -257,7 +262,7 @@ var clusterDeregisterCmd = &cobra.Command{
 
 This does not touch Kubernetes: an agent still running in the cluster loses
 access and stops reporting. Remove it with
-  incidentflow cluster uninstall --name <name> --context <context>`,
+  incidentflow cluster uninstall --name <name> --kube-context <context>`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
 		yes, _ := cmd.Flags().GetBool("yes")
@@ -269,10 +274,13 @@ access and stops reporting. Remove it with
 
 		if !yes {
 			if !output.Interactive() {
-				return fmt.Errorf("confirmation required to deregister %q: re-run with --yes", name)
+				return errs.Usage("confirmation required to deregister %q: re-run with --yes", name)
 			}
-			fmt.Fprintf(output.Err(), "Deregister cluster %q and revoke its agent credentials? [y/N]: ", name)
-			if answer := prompt(""); answer != "y" && answer != "yes" {
+			answer, err := prompt(cmd.Context(), fmt.Sprintf("Deregister cluster %q and revoke its agent credentials? [y/N]: ", name))
+			if err != nil {
+				return err
+			}
+			if answer != "y" && answer != "yes" {
 				output.Info("Cancelled. Nothing was changed.")
 				return nil
 			}
@@ -283,7 +291,7 @@ access and stops reporting. Remove it with
 			return err
 		}
 		res := uninstallResult{ClusterName: name}
-		if err := deregister(client, name, &res); err != nil {
+		if err := deregister(cmd.Context(), client, name, &res); err != nil {
 			return err
 		}
 		if output.IsJSON() {
@@ -293,8 +301,8 @@ access and stops reporting. Remove it with
 	},
 }
 
-func deregister(client *api.Client, name string, res *uninstallResult) error {
-	resp, err := client.DeregisterCluster(context.Background(), name)
+func deregister(ctx context.Context, client *api.Client, name string, res *uninstallResult) error {
+	resp, err := client.DeregisterCluster(ctx, name)
 	if err != nil {
 		res.DeregistrationFailed = err.Error()
 		output.Error(fmt.Sprintf("Could not deregister cluster: %s", err))
@@ -314,13 +322,13 @@ var clusterDiagnoseCmd = &cobra.Command{
 
 Combines checks from the local kubeconfig context (Helm release, deployment,
 pods, warning events) with what the IncidentFlow platform reports. Each check
-names its source, and the report flags a likely wrong --context.
+names its source, and the report flags a likely wrong --kube-context.
 Exits non-zero when the agent is not healthy.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
 		namespace, _ := cmd.Flags().GetString("namespace")
 		releaseName, _ := cmd.Flags().GetString("release")
-		kubeContext, _ := cmd.Flags().GetString("context")
+		kubeContext := kubeContextFlag(cmd)
 
 		cfg, err := requireAuth()
 		if err != nil {
@@ -332,7 +340,7 @@ Exits non-zero when the agent is not healthy.`,
 			return err
 		}
 
-		report, err := installer.Diagnose(context.Background(), install.DiagnosticsOptions{
+		report, err := installer.Diagnose(cmd.Context(), install.DiagnosticsOptions{
 			ClusterName: name,
 			Namespace:   namespace,
 			ReleaseName: releaseName,
@@ -356,7 +364,7 @@ Exits non-zero when the agent is not healthy.`,
 }
 
 // errUnhealthy sets a non-zero exit code; the report itself is already printed.
-var errUnhealthy = errors.New("cluster agent is not healthy")
+var errUnhealthy = errs.New(errs.Unhealthy, "agent_unhealthy", "cluster agent is not healthy")
 
 func init() {
 	clusterCmd.AddCommand(clusterInstallCmd)
@@ -365,11 +373,9 @@ func init() {
 	clusterCmd.AddCommand(clusterDeregisterCmd)
 	clusterCmd.AddCommand(clusterDiagnoseCmd)
 
-	contextHelp := "Kubeconfig context to use (default: current context)"
-
 	clusterInstallCmd.Flags().String("name", "", "Cluster name (required)")
 	clusterInstallCmd.Flags().String("display-name", "", "Human-readable display name")
-	clusterInstallCmd.Flags().String("context", "", contextHelp)
+	addKubeContextFlag(clusterInstallCmd)
 	clusterInstallCmd.Flags().String("namespace", config.DefaultNamespace, "Kubernetes namespace")
 	clusterInstallCmd.Flags().String("release", config.DefaultRelease, "Helm release name")
 	clusterInstallCmd.Flags().String("platform-url", "", "Platform API URL as seen from inside the cluster (default: the logged-in environment's; host.docker.internal for --env local)")
@@ -393,7 +399,7 @@ func init() {
 	clusterStatusCmd.Flags().String("name", "", "Cluster name (optional, lists all if omitted)")
 
 	clusterUninstallCmd.Flags().String("name", "", "Cluster name (required)")
-	clusterUninstallCmd.Flags().String("context", "", contextHelp)
+	addKubeContextFlag(clusterUninstallCmd)
 	clusterUninstallCmd.Flags().String("namespace", config.DefaultNamespace, "Kubernetes namespace")
 	clusterUninstallCmd.Flags().String("release", config.DefaultRelease, "Helm release name")
 	clusterUninstallCmd.Flags().Bool("revoke-credentials", false, "Also deregister the cluster from IncidentFlow")
@@ -404,10 +410,29 @@ func init() {
 	_ = clusterDeregisterCmd.MarkFlagRequired("name")
 
 	clusterDiagnoseCmd.Flags().String("name", "", "Cluster name (required)")
-	clusterDiagnoseCmd.Flags().String("context", "", contextHelp)
+	addKubeContextFlag(clusterDiagnoseCmd)
 	clusterDiagnoseCmd.Flags().String("namespace", config.DefaultNamespace, "Kubernetes namespace")
 	clusterDiagnoseCmd.Flags().String("release", config.DefaultRelease, "Helm release name")
 	_ = clusterDiagnoseCmd.MarkFlagRequired("name")
+}
+
+// addKubeContextFlag adds --kube-context and its old spelling --context, which
+// keeps its meaning: a kubeconfig context, never an IncidentFlow profile.
+func addKubeContextFlag(cmd *cobra.Command) {
+	cmd.Flags().String("kube-context", "", "Kubeconfig context to use (default: current context)")
+	cmd.Flags().String("context", "", "Deprecated: use --kube-context")
+	_ = cmd.Flags().MarkHidden("context")
+	cmd.MarkFlagsMutuallyExclusive("context", "kube-context")
+}
+
+func kubeContextFlag(cmd *cobra.Command) string {
+	if cmd.Flags().Changed("context") {
+		output.Warn("--context is deprecated here, use --kube-context")
+		v, _ := cmd.Flags().GetString("context")
+		return v
+	}
+	v, _ := cmd.Flags().GetString("kube-context")
+	return v
 }
 
 // confirmInput, when set, answers the install confirmation prompt (tests).
@@ -441,7 +466,7 @@ func newInstaller(cfg *config.Config, kubeContext string) (*install.Installer, e
 		return nil, err
 	}
 	// Pin helm to the context the kube client resolved, even when the user
-	// did not pass --context, so a concurrent `kubectl config use-context`
+	// did not pass --kube-context, so a concurrent `kubectl config use-context`
 	// cannot split the two.
 	helmClient, err := helm.NewClient(kubeClient.ContextName())
 	if err != nil {
@@ -460,10 +485,7 @@ func requireAuth() (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.IsAuthenticated() {
-		return nil, fmt.Errorf("not logged in. Run:\n  incidentflow login")
-	}
-	if err := cfg.CheckTokenBinding(); err != nil {
+	if err := cfg.RequireAuth(); err != nil {
 		return nil, err
 	}
 	return cfg, nil

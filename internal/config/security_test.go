@@ -78,7 +78,8 @@ func TestSaveFileIs0600AndDirIs0700(t *testing.T) {
 	assertMode(t, path, 0600)
 
 	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
+	// config.yaml.lock is empty and stays: see tryLock.
+	if len(entries) != 2 || entries[1].Name() != "config.yaml.lock" {
 		t.Errorf("leftover temp files in %s: %v", dir, entries)
 	}
 

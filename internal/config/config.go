@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/incidentflow/incidentflow-cli/internal/errs"
 	"github.com/incidentflow/incidentflow-cli/internal/output"
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
@@ -108,9 +110,15 @@ type Config struct {
 	// INCIDENTFLOW_API_URL) the CLI refuses to use them until a fresh login.
 	TokenAPIURL string `mapstructure:"token_api_url" yaml:"token_api_url"`
 
-	// tokenFromEnv is true when the access token came from INCIDENTFLOW_TOKEN:
-	// the caller then supplies the token and the API URL together.
+	// tokenFromEnv is true when the access token came from INCIDENTFLOW_TOKEN
+	// or INCIDENTFLOW_API_TOKEN: the caller then supplies the token and its
+	// target together (see resolveAPIToken for the second one).
 	tokenFromEnv bool
+	// tokenErr is why INCIDENTFLOW_API_TOKEN may not be used.
+	tokenErr error
+	// fileEnv is the environment saved in the file, before INCIDENTFLOW_ENV.
+	fileEnv string
+	profile string
 }
 
 // configKeys are the keys read from the config file and from INCIDENTFLOW_* env vars.
@@ -139,10 +147,23 @@ func Path() (string, error) {
 	return filepath.Join(dir, "config.yaml"), nil
 }
 
+// Load reads the active profile (see ActiveProfile) and applies INCIDENTFLOW_*
+// environment variables on top of it.
 func Load() (*Config, error) {
-	path, err := Path()
+	name, explicit, err := ActiveProfile()
 	if err != nil {
 		return nil, err
+	}
+	return loadProfile(name, explicit)
+}
+
+func loadProfile(name string, explicit bool) (*Config, error) {
+	path, err := ProfilePath(name)
+	if err != nil {
+		return nil, err
+	}
+	if !ProfileExists(name) {
+		return nil, errProfileNotFound(name)
 	}
 
 	// A fresh viper instance per call: the global one keeps values from
@@ -172,30 +193,88 @@ func Load() (*Config, error) {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, err
 	}
-	cfg.tokenFromEnv = os.Getenv("INCIDENTFLOW_TOKEN") != ""
+	cfg.profile = name
+	if cfg.tokenFromEnv = os.Getenv("INCIDENTFLOW_TOKEN") != ""; cfg.tokenFromEnv && os.Getenv("INCIDENTFLOW_REFRESH_TOKEN") == "" {
+		// The saved refresh token belongs to another identity: never fall
+		// back to it when the key from the environment is rejected.
+		cfg.RefreshToken = ""
+	}
+
+	// INCIDENTFLOW_ENV selects the environment's URLs too. On its own it used
+	// to change only the name, so a DEV token could be sent to production.
+	saved, err := ReadProfile(name)
+	if err != nil {
+		return nil, err
+	}
+	cfg.fileEnv = saved.Env
+	if envName := os.Getenv("INCIDENTFLOW_ENV"); envName != "" {
+		e, err := EnvURLs(envName)
+		if err != nil {
+			return nil, errs.Wrap(errs.InvalidArgument, "invalid_argument", err)
+		}
+		if os.Getenv("INCIDENTFLOW_API_URL") == "" {
+			cfg.APIURL = e.APIURL
+		}
+		if os.Getenv("INCIDENTFLOW_APP_URL") == "" {
+			cfg.AppURL = e.AppURL
+		}
+	}
+
+	cfg.backfill()
+	cfg.resolveAPIToken(explicit)
 	output.RegisterSecret(cfg.Token)
 	output.RegisterSecret(cfg.RefreshToken)
-
-	// Migrate API URLs written by earlier CLI versions.
-	if env, ok := staleAPIURLs[cfg.APIURL]; ok {
-		cfg.APIURL = envMap[env].APIURL
-	}
-	if env, ok := staleAPIURLs[cfg.TokenAPIURL]; ok {
-		cfg.TokenAPIURL = envMap[env].APIURL
-	}
-
-	// Back-fill defaults for configs written before env support
-	if cfg.APIURL == "" {
-		cfg.APIURL = envMap[EnvProd].APIURL
-	}
-	if cfg.AppURL == "" {
-		cfg.AppURL = envMap[EnvProd].AppURL
-	}
-	if cfg.Env == "" {
-		cfg.Env = EnvProd
-	}
-
 	return &cfg, nil
+}
+
+// backfill repairs values written by earlier CLI versions and fills defaults.
+func (c *Config) backfill() {
+	if env, ok := staleAPIURLs[c.APIURL]; ok {
+		c.APIURL = envMap[env].APIURL
+	}
+	if env, ok := staleAPIURLs[c.TokenAPIURL]; ok {
+		c.TokenAPIURL = envMap[env].APIURL
+	}
+	if c.APIURL == "" {
+		c.APIURL = envMap[EnvProd].APIURL
+	}
+	if c.AppURL == "" {
+		c.AppURL = envMap[EnvProd].AppURL
+	}
+	if c.Env == "" {
+		c.Env = EnvProd
+	}
+}
+
+// resolveAPIToken decides whether INCIDENTFLOW_API_TOKEN, the variable the
+// Public API docs use with curl, applies to this command.
+//
+//   - INCIDENTFLOW_TOKEN always wins.
+//   - Credentials saved in the profile win when they belong to the target host:
+//     an exported API key never silently replaces a login.
+//   - Otherwise the key is used when the caller named the target (--profile,
+//     INCIDENTFLOW_PROFILE, INCIDENTFLOW_ENV, INCIDENTFLOW_API_URL) or when the
+//     target is production, the documented default.
+//   - Otherwise the key is not sent anywhere: the saved profile points at
+//     another environment and nothing says the key belongs there.
+func (c *Config) resolveAPIToken(explicitProfile bool) {
+	key := strings.TrimSpace(os.Getenv(apiTokenEnvVar))
+	if key == "" || c.tokenFromEnv {
+		return
+	}
+	output.RegisterSecret(key)
+	if c.Token != "" && c.CheckTokenBinding() == nil {
+		return
+	}
+	explicit := explicitProfile || os.Getenv("INCIDENTFLOW_API_URL") != "" || os.Getenv("INCIDENTFLOW_ENV") != ""
+	if !explicit && !SameOrigin(c.APIURL, envMap[EnvProd].APIURL) {
+		c.tokenErr = errs.New(errs.InvalidArgument, "ambiguous_environment",
+			"%s is set, but profile %q points at %s and nothing says the key belongs there. "+
+				"Name the target, for example:\n  incidentflow --profile %s ...\n  INCIDENTFLOW_ENV=prod incidentflow ...",
+			apiTokenEnvVar, c.Profile(), c.APIURL, c.Profile())
+		return
+	}
+	c.Token, c.RefreshToken, c.tokenFromEnv = key, "", true
 }
 
 // tightenPermissions repairs a config file or directory that an older CLI
@@ -210,29 +289,55 @@ func tightenPermissions(path string) {
 	}
 }
 
+// Save writes the profile under its lock.
 func Save(cfg *Config) error {
-	path, err := Path()
+	release, err := lockProfile(context.Background(), cfg.Profile())
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
+	defer release()
+	return cfg.save()
+}
 
-	if err := os.MkdirAll(dir, 0700); err != nil {
+func (c *Config) save() error {
+	path, err := ProfilePath(c.Profile())
+	if err != nil {
 		return err
 	}
-	// MkdirAll leaves an existing directory's mode alone.
-	if err := os.Chmod(dir, 0700); err != nil {
-		return err
-	}
-
-	data, err := yaml.Marshal(cfg)
+	data, err := yaml.Marshal(c)
 	if err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
+	return writeFileAtomic(path, data)
+}
 
-	// Write a 0600 temp file and rename it over the config, so the tokens
-	// are never readable by others and a crash never leaves a partial file.
-	f, err := os.CreateTemp(dir, ".config-*.yaml")
+// secureDir creates ~/.incidentflow (and profiles/) readable by the owner only.
+func secureDir(dir string) error {
+	root, err := Dir()
+	if err != nil {
+		return err
+	}
+	for _, d := range []string{root, dir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			return err
+		}
+		// MkdirAll leaves an existing directory's mode alone.
+		if err := os.Chmod(d, 0700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeFileAtomic writes a 0600 temp file and renames it over path, so tokens
+// are never readable by others, a crash never leaves a partial file and
+// concurrent readers see either the old or the new content.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := secureDir(dir); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".config-*.tmp")
 	if err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
@@ -263,6 +368,7 @@ func (c *Config) SetCredentials(token, refreshToken, workspace string) {
 	c.Workspace = workspace
 	c.TokenAPIURL = c.APIURL
 	c.tokenFromEnv = false
+	c.tokenErr = nil
 	output.RegisterSecret(token)
 	output.RegisterSecret(refreshToken)
 }
@@ -276,7 +382,39 @@ func (c *Config) ClearCredentials() {
 }
 
 func (c *Config) IsAuthenticated() bool {
-	return c.Token != "" && c.Workspace != ""
+	// The server binds every token to a workspace; a key from the environment
+	// does not need INCIDENTFLOW_WORKSPACE as well.
+	return c.Token != "" && (c.Workspace != "" || c.tokenFromEnv)
+}
+
+// RequireAuth returns why the profile cannot authenticate, or nil.
+func (c *Config) RequireAuth() error {
+	if c.tokenErr != nil {
+		return c.tokenErr
+	}
+	if !c.IsAuthenticated() {
+		hint := "incidentflow login"
+		if c.Profile() != DefaultProfile {
+			hint += " --profile " + c.Profile()
+		}
+		return errs.New(errs.Unauthenticated, "not_logged_in",
+			"not logged in. Run:\n  %s\nor set INCIDENTFLOW_API_TOKEN to a personal API key", hint)
+	}
+	return c.CheckTokenBinding()
+}
+
+// AuthMethod says where the token comes from: "session", "api_key", "env" or "".
+func (c *Config) AuthMethod() string {
+	switch {
+	case c.Token == "":
+		return ""
+	case c.tokenFromEnv:
+		return "env"
+	case c.RefreshToken != "":
+		return "session"
+	default:
+		return "api_key"
+	}
 }
 
 // ErrTokenHostMismatch means the stored credentials belong to another API host.
@@ -288,26 +426,39 @@ var ErrTokenHostMismatch = errors.New("stored credentials were issued for a diff
 // caller supplies the token and INCIDENTFLOW_API_URL together.
 func (c *Config) CheckTokenBinding() error {
 	if err := ValidateAPIURL(c.APIURL); err != nil {
-		return err
+		return errs.Wrap(errs.InvalidArgument, "invalid_api_url", err)
+	}
+	if c.tokenErr != nil {
+		return c.tokenErr
 	}
 	if c.Token == "" || c.tokenFromEnv {
 		return nil
 	}
-	bound := c.TokenAPIURL
-	if bound == "" {
-		// Configs written before token binding: the token came from the
-		// login for this environment.
-		bound = envMap[c.Env].APIURL
-	}
+	bound := c.boundURL()
 	if bound == "" || !SameOrigin(bound, c.APIURL) {
 		issued := bound
 		if issued == "" {
 			issued = "an unknown host"
 		}
-		return fmt.Errorf("%w: issued for %s, but the API URL is now %s. Run:\n  incidentflow login --env <env>",
-			ErrTokenHostMismatch, issued, c.APIURL)
+		return errs.Wrap(errs.Unauthenticated, "credentials_host_mismatch",
+			fmt.Errorf("%w: issued for %s, but the API URL is now %s. Run:\n  incidentflow login --env <env>",
+				ErrTokenHostMismatch, issued, c.APIURL))
 	}
 	return nil
+}
+
+// boundURL is the API the stored tokens were issued by.
+func (c *Config) boundURL() string {
+	if c.TokenAPIURL != "" {
+		return c.TokenAPIURL
+	}
+	// Configs written before token binding: the token came from the login for
+	// the environment saved in the file, whatever INCIDENTFLOW_ENV says now.
+	env := c.fileEnv
+	if env == "" {
+		env = c.Env
+	}
+	return envMap[env].APIURL
 }
 
 // ValidateAPIURL rejects API URLs that would send tokens in clear text.

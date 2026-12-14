@@ -1,21 +1,38 @@
 # incidentflow-cli
 
-Official CLI for [IncidentFlow](https://incidentflow.io) — install and manage Kubernetes Agents, check cluster status, and run diagnostics, all from your terminal or through an AI assistant.
+Official CLI for [IncidentFlow](https://incidentflow.io): read incidents, investigations, evidence and knowledge, automate them in scripts and CI, give AI agents safe and compact access, and install the Kubernetes Agent.
+
+Documentation: <https://incidentflow.io/docs/cli>
 
 ---
 
-## Overview
+## Install
 
-`incidentflow` is a single binary that:
+```bash
+brew install incidentflow-io/tap/incidentflow-cli
+```
 
-- Authenticates with the IncidentFlow platform
-- Detects your Kubernetes context and checks connectivity
-- Creates a registration token via the platform API
-- Installs the IncidentFlow Agent using Helm
-- Waits for the deployment to roll out
-- Confirms the cluster is **Online** in IncidentFlow
+Every [release](https://github.com/IncidentFlow-io/incidentflow-cli/releases) also has archives for macOS and Linux (arm64, amd64) with checksums and build provenance.
 
-Every command can print machine-readable JSON (`--output json`) and write its logs as JSON Lines in the IncidentFlow platform log format (`--log-format json`), so scripts, CI and AI agents can use it the same way people do.
+## First steps
+
+```bash
+incidentflow login                               # opens the browser
+incidentflow incident list --status active
+incidentflow incident summary <incident-id>
+incidentflow investigation list --incident <incident-id>
+incidentflow knowledge search "coredns timeouts"
+incidentflow doctor
+```
+
+For scripts, CI and AI agents:
+
+```bash
+export INCIDENTFLOW_API_TOKEN=...                # a personal API key, no login needed
+incidentflow schema incident list --compact -o json
+incidentflow incident context <incident-id> --compact -o json
+incidentflow skill install --target claude       # or codex
+```
 
 ---
 
@@ -23,10 +40,9 @@ Every command can print machine-readable JSON (`--output json`) and write its lo
 
 | Tool | Version | Notes |
 |---|---|---|
-| Go | 1.22+ | For building from source |
-| Helm | 3.x | Must be in `$PATH` |
-| kubectl | any | Kubeconfig must point to a target cluster |
-| Kubernetes | 1.24+ | Cluster admin or equivalent permissions |
+| Go | see `go.mod` | Only to build from source |
+| Helm | 3.x | Only for `cluster install`, `upgrade`, `uninstall`, `diagnose` |
+| Kubernetes | 1.24+ | Same commands; kubeconfig with cluster admin or equivalent permissions |
 
 ---
 
@@ -55,34 +71,9 @@ GOWORK=off go build -o ./bin/incidentflow ./cmd/incidentflow
 
 ---
 
-## Quick start
+## Log in and choose a target
 
-### 1. Verify the binary works
-
-```bash
-incidentflow --help
-```
-
-```
-incidentflow is the official CLI for IncidentFlow.
-
-Install and manage IncidentFlow Agents in Kubernetes clusters,
-monitor cluster status, and interact with the IncidentFlow platform.
-
-Usage:
-  incidentflow [command]
-
-Available Commands:
-  cluster     Manage Kubernetes clusters
-  login       Authenticate with IncidentFlow
-  logout      Remove local credentials
-  whoami      Show current authenticated user
-
-Flags:
-  -h, --help   help for incidentflow
-```
-
-### 2. Log in
+### Browser login
 
 ```bash
 incidentflow login              # production  → https://api.incidentflow.io
@@ -96,36 +87,46 @@ there; the CLI saves an access token and a refresh token to
 automatically when it expires; when the refresh token expires too, run
 `incidentflow login` again.
 
-For CI and scripts, use a Personal API Key (`if_pat_...`). Read it from stdin so
-it never lands in shell history or the process list:
-
-```bash
-incidentflow login --workspace myworkspace --token-stdin < "$TOKEN_FILE"
-```
-
-Or skip `login` entirely with environment variables:
-
-```bash
-export INCIDENTFLOW_TOKEN=if_pat_xxx
-export INCIDENTFLOW_WORKSPACE=myworkspace
-```
-
 `incidentflow logout` revokes the browser session on the server and removes
 local credentials.
 
-### 3. Verify authentication
+### API keys
+
+Set a personal API key (`if_pat_...`) in the environment. Nothing is written to
+disk, and no login is needed:
 
 ```bash
-incidentflow whoami
+export INCIDENTFLOW_API_TOKEN="$KEY_FROM_YOUR_SECRET_STORE"
+incidentflow whoami        # shows role and scopes
 ```
 
+To save a key on a machine, pass it on stdin: `incidentflow login --token-stdin < "$TOKEN_FILE"`.
+
+| Scope | Commands |
+|---|---|
+| `incidents:read` | `incident` |
+| `investigations:read` / `investigations:run` | `investigation` / `investigation recheck`, `continue` |
+| `knowledge:read` / `knowledge:write` | `knowledge` / `knowledge create`, `update` |
+| `integrations:read` | `integration` |
+
+`cluster` and `logs` need a browser login.
+
+### Profiles
+
+A profile is one IncidentFlow target with the credentials it issued. It is not a
+Kubernetes context; that is always `--kube-context`.
+
+```bash
+incidentflow profile add dev --env dev
+incidentflow login --profile dev
+incidentflow incident list --profile dev
 ```
-Email:       you@example.com
-Workspace:   myworkspace
-Environment: prod
-App URL:     https://app.incidentflow.io
-API URL:     https://api.incidentflow.io
-```
+
+Credentials only go where they belong:
+
+- A saved login goes only to the API that issued it.
+- `INCIDENTFLOW_TOKEN` goes to the API of the profile in use, or to `INCIDENTFLOW_API_URL`. It wins over a saved login.
+- `INCIDENTFLOW_API_TOKEN` goes to production, or to a target you named with `--profile`, `INCIDENTFLOW_PROFILE`, `INCIDENTFLOW_ENV` or `INCIDENTFLOW_API_URL`. If the profile in use points somewhere else and you named nothing, the command stops with `ambiguous_environment`. A saved login for the same API is used first.
 
 ---
 
@@ -140,7 +141,20 @@ call from an AI agent:
 | stderr | progress, warnings, errors | errors only, as `{"error": {...}}` |
 | prompts | yes, on a terminal | never — mutating commands need `--yes` |
 | colors | on a terminal, unless `NO_COLOR` | never |
-| exit code | non-zero on error | non-zero on error |
+| exit code | see below | see below |
+
+Lists also have `-o jsonl`, `--compact`, `--fields a,b.c`, `-q` (ids only) and
+`--count`.
+
+| Exit code | Meaning | Exit code | Meaning |
+|---|---|---|---|
+| 0 | success | 7 | rate limited |
+| 1 | other error | 8 | network error |
+| 2 | invalid arguments | 9 | timeout |
+| 3 | not logged in | 10 | integration unavailable |
+| 4 | no permission | 11 | plan limit |
+| 5 | not found | 12 | `doctor` found a failure |
+| 6 | conflict | 130 | interrupted |
 
 `--log-format json` (or `INCIDENTFLOW_LOG_FORMAT=json`, the same variable the
 platform services read) turns everything on stderr into JSON Lines in the
@@ -164,12 +178,12 @@ and JSON Lines on stderr.
 
 ## Installing an Agent into a cluster
 
-Choose the target cluster explicitly with `--context` (a kubeconfig context).
+Choose the target cluster explicitly with `--kube-context` (a kubeconfig context).
 Without it the CLI uses the current context. The plan always shows the context
 and API server before anything changes:
 
 ```bash
-incidentflow cluster install --name production-eu-west-1 --context prod-eu-west-1
+incidentflow cluster install --name production-eu-west-1 --kube-context prod-eu-west-1
 ```
 
 ```
@@ -206,7 +220,7 @@ review the plan with `--dry-run`, then re-run with `--yes`.
 ```bash
 incidentflow cluster install \
   --name production-eu-west-1 \
-  --context prod-eu-west-1 \
+  --kube-context prod-eu-west-1 \
   --display-name "Production EU West 1" \
   --namespace incidentflow-agent \
   --platform-url https://api.incidentflow.io \
@@ -218,7 +232,7 @@ incidentflow cluster install \
 | Flag | Default | Description |
 |---|---|---|
 | `--name` | *(required)* | Unique cluster identifier used in IncidentFlow |
-| `--context` | current context | Kubeconfig context to install into (also passed to Helm as `--kube-context`) |
+| `--kube-context` | current context | Kubeconfig context to install into (also passed to Helm). `--context` is the deprecated spelling |
 | `--display-name` | same as `--name` | Human-readable label shown in the UI |
 | `--namespace` | `incidentflow-agent` | Kubernetes namespace to install into |
 | `--release` | `incidentflow-k8s-agent` | Helm release name |
@@ -238,14 +252,14 @@ incidentflow cluster install \
 List all registered clusters:
 
 ```bash
-incidentflow cluster status
-incidentflow cluster status -o json | jq '.items[] | {cluster_name, agent_status, connected}'
+incidentflow cluster list
+incidentflow cluster list -o json | jq '.items[] | {cluster_name, agent_status, connected}'
 ```
 
 Check a specific cluster:
 
 ```bash
-incidentflow cluster status --name production-eu-west-1
+incidentflow cluster get production-eu-west-1
 ```
 
 ```
@@ -264,7 +278,7 @@ Environment:    production
 If an agent is not connecting or behaving unexpectedly:
 
 ```bash
-incidentflow cluster diagnose --name production-eu-west-1 --context prod-eu-west-1
+incidentflow cluster diagnose --name production-eu-west-1 --kube-context prod-eu-west-1
 ```
 
 Each check names where its data comes from:
@@ -279,6 +293,17 @@ exits non-zero when the agent is not healthy; `-o json` returns the full report.
 
 ---
 
+## Upgrade
+
+```bash
+incidentflow cluster upgrade production-eu-west-1 --kube-context prod-eu-west-1 --dry-run
+incidentflow cluster upgrade production-eu-west-1 --kube-context prod-eu-west-1
+```
+
+Keeps the values and credentials of the Helm release.
+
+---
+
 ## Uninstall and deregister
 
 These are two separate actions:
@@ -289,7 +314,7 @@ These are two separate actions:
 | `cluster deregister` | removes the cluster from IncidentFlow and revokes its agent credentials | anything running in Kubernetes |
 
 ```bash
-incidentflow cluster uninstall --name production-eu-west-1 --context prod-eu-west-1
+incidentflow cluster uninstall --name production-eu-west-1 --kube-context prod-eu-west-1
 incidentflow cluster deregister --name production-eu-west-1
 ```
 
@@ -299,38 +324,15 @@ removed but deregistration fails, the command reports it and exits non-zero.
 
 ---
 
-## Configuration file
+## Configuration files
 
-Stored at `~/.incidentflow/config.yaml` (mode `0600`):
+| File | Content |
+|---|---|
+| `~/.incidentflow/config.yaml` | profile `default`, the same file as in every earlier version |
+| `~/.incidentflow/profiles/<name>.yaml` | other profiles, same format |
+| `~/.incidentflow/current-profile` | the name saved with `profile use` |
 
-```yaml
-env: prod
-app_url: https://app.incidentflow.io
-api_url: https://api.incidentflow.io
-workspace: myworkspace
-token: <access token or if_pat_ key>
-refresh_token: <browser logins only>
-```
-
-Environment variables override the config file (prefix `INCIDENTFLOW_`):
-`INCIDENTFLOW_TOKEN`, `INCIDENTFLOW_WORKSPACE`, `INCIDENTFLOW_API_URL`,
-`INCIDENTFLOW_ENV`. `INCIDENTFLOW_LOG_FORMAT=json` enables JSON logs.
-
----
-
-## Help for any command
-
-Every command and subcommand accepts `--help`:
-
-```bash
-incidentflow --help
-incidentflow cluster --help
-incidentflow cluster install --help
-incidentflow cluster status --help
-incidentflow cluster diagnose --help
-incidentflow cluster uninstall --help
-incidentflow cluster deregister --help
-```
+All have mode `0600`.
 
 ---
 
@@ -360,22 +362,34 @@ your local kubeconfig and cannot install agents.
 
 ---
 
-## Repository structure
+## Development
+
+```bash
+make check     # what CI runs: gofmt, vet, tests with the race detector
+make docs      # regenerate docs/commands.json after changing a command
+make bench     # measure the built binary against a local API
+```
 
 ```
-incidentflow-cli/
-  cmd/incidentflow/       main.go entry point
-  internal/
-    api/                  Platform API client (auth, tokens, agents)
-    cli/                  Cobra commands (login, cluster install/status/...)
-    config/               ~/.incidentflow/config.yaml
-    helm/                 Helm client (upgrade, uninstall, status)
-    install/              Core installer — single source of truth
-    kube/                 Kubernetes client (context, RBAC check, rollout wait)
-    output/               stdout/stderr contract, JSON output, platform-format JSON logs
-  pkg/mcp/                MCP tool handlers (library, no server yet)
-  Makefile
+cmd/incidentflow/     entry point
+internal/
+  api/                HTTP client: auth, refresh, retries, errors
+  cli/                commands; resource.go is the shared list and detail logic
+  config/             profiles, credential binding, locking
+  errs/               error kinds and exit codes
+  helm/ kube/ install/  agent installation
+  openapi/            embedded Public API document: paths, parameters, scopes, fields
+  output/             stdout/stderr contract, tables, field selection, redaction
+skills/incidentflow/  skill for AI agents, embedded in the binary
+pkg/mcp/              tool handlers (library, no server)
+tests/e2e/            tests that run the real binary
+tests/bench/          benchmarks
+docs/                 architecture and the generated command reference
 ```
+
+`internal/openapi/v1.json` is a copy of the document exported by platform-api.
+Commands take their parameters, allowed values and scopes from it. See
+[docs/architecture/cli-evolution.md](docs/architecture/cli-evolution.md).
 
 ---
 

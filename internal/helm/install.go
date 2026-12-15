@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 type InstallOptions struct {
@@ -66,6 +68,7 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 	}
 
 	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs(args)...)
+	interruptGracefully(cmd)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -74,6 +77,13 @@ func (c *Client) Upgrade(ctx context.Context, opts InstallOptions) error {
 		return fmt.Errorf("helm upgrade failed:\n%s", scrub(string(out), opts.SecretSet))
 	}
 	return nil
+}
+
+// interruptGracefully lets helm record the release state when the CLI is
+// cancelled; killing it outright leaves the release in pending-upgrade.
+func interruptGracefully(cmd *exec.Cmd) {
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 20 * time.Second
 }
 
 // valuesDocument merges Values and SecretSet into one JSON values document,
@@ -135,6 +145,7 @@ func (c *Client) Uninstall(ctx context.Context, releaseName, namespace string) e
 	cmd := exec.CommandContext(ctx, c.helmBin, c.clusterArgs([]string{
 		"uninstall", releaseName, "--namespace", namespace,
 	})...)
+	interruptGracefully(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("helm uninstall failed:\n%s", string(out))
@@ -168,25 +179,24 @@ func (c *Client) Status(ctx context.Context, releaseName, namespace string) (*Re
 		Info      struct {
 			Status string `json:"status"`
 		} `json:"info"`
-		Chart struct {
-			Metadata struct {
-				Name       string `json:"name"`
-				Version    string `json:"version"`
-				AppVersion string `json:"appVersion"`
-			} `json:"metadata"`
-		} `json:"chart"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("parsing helm status: %w", err)
 	}
 
-	return &ReleaseStatus{
-		Name:         releaseName,
-		Namespace:    namespace,
-		Status:       raw.Info.Status,
-		Chart:        raw.Chart.Metadata.Name,
-		ChartVersion: raw.Chart.Metadata.Version,
-		AppVersion:   raw.Chart.Metadata.AppVersion,
-		Revision:     raw.Version,
-	}, nil
+	rs := &ReleaseStatus{Name: releaseName, Namespace: namespace, Status: raw.Info.Status, Revision: raw.Version}
+	// `helm status` does not print the chart. `get metadata` needs Helm 3.13;
+	// with an older Helm the version stays unknown, which is not an error.
+	out, err = exec.CommandContext(ctx, c.helmBin, c.clusterArgs([]string{
+		"get", "metadata", releaseName, "--namespace", namespace, "--output", "json",
+	})...).Output()
+	var meta struct {
+		Chart      string `json:"chart"`
+		Version    string `json:"version"`
+		AppVersion string `json:"appVersion"`
+	}
+	if err == nil && json.Unmarshal(out, &meta) == nil {
+		rs.Chart, rs.ChartVersion, rs.AppVersion = meta.Chart, meta.Version, meta.AppVersion
+	}
+	return rs, nil
 }

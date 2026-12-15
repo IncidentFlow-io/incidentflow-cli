@@ -289,6 +289,9 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	var (
 		registered *api.RegisteredAgent
 		tokenID    string
+		// cleanup outlives a cancelled command: Ctrl+C must not leave a
+		// usable registration token or agent credentials behind.
+		cleanup = context.WithoutCancel(ctx)
 		// rollback undoes a registration this run created, so a failed
 		// install never leaves live agent credentials behind.
 		rollback = func(string) {}
@@ -321,7 +324,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 
 		registered, err = i.API.RegisterAgent(ctx, tokenResp.RegistrationToken, opts.ClusterName, opts.InstallerVersion)
 		if err != nil {
-			i.revokeToken(ctx, tokenID)
+			i.revokeToken(cleanup, tokenID)
 			return nil, err
 		}
 		output.RegisterSecret(registered.AgentToken)
@@ -335,7 +338,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 					reason, opts.ClusterName, opts.ClusterName))
 				return
 			}
-			if _, derr := i.API.DeregisterCluster(ctx, opts.ClusterName); derr != nil {
+			if _, derr := i.API.DeregisterCluster(cleanup, opts.ClusterName); derr != nil {
 				output.Warn(fmt.Sprintf("Could not roll back the registration of %q: %s\nRun:\n  incidentflow cluster deregister --name %s",
 					opts.ClusterName, derr, opts.ClusterName))
 				return
@@ -370,7 +373,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 
 	if err := i.Kube.WaitForDeployment(ctx, opts.Namespace, opts.ReleaseName, timeout); err != nil {
 		return nil, fmt.Errorf(
-			"agent was installed but deployment did not become ready.\n\nRun:\n  incidentflow cluster diagnose --name %s --context %s",
+			"agent was installed but deployment did not become ready.\n\nRun:\n  incidentflow cluster diagnose --name %s --kube-context %s",
 			opts.ClusterName, kubeCtx,
 		)
 	}
@@ -380,7 +383,7 @@ func (i *Installer) InstallCluster(ctx context.Context, opts Options) (*Result, 
 	agentStatus, err := i.pollUntilOnline(ctx, opts.ClusterName, timeout)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"agent was installed but did not become Online.\n\nRun:\n  incidentflow cluster diagnose --name %s --context %s",
+			"agent was installed but did not become Online.\n\nRun:\n  incidentflow cluster diagnose --name %s --kube-context %s",
 			opts.ClusterName, kubeCtx,
 		)
 	}
@@ -485,7 +488,10 @@ func chartValues(opts Options, np NetworkPolicyPlan) map[string]any {
 		netpol["kubernetesAPIPorts"] = np.KubernetesAPIPorts
 	}
 	return map[string]any{
-		"clusterName":           opts.ClusterName,
+		"clusterName": opts.ClusterName,
+		// Without it the chart appends its own name to another release name,
+		// and the Deployment is not the one the plan and the checks look for.
+		"fullnameOverride":      opts.ReleaseName,
 		"credentialsSecretName": CredentialsSecretName,
 		"namespaceAllowlist":    opts.Namespaces,
 		"networkPolicy":         netpol,
@@ -561,6 +567,7 @@ func printHelmCommand(opts Options, kubeCtx string, np NetworkPolicyPlan) {
 		fmt.Fprintf(w, "    --version %s \\\n", opts.ChartVersion)
 	}
 	fmt.Fprintf(w, "    --set-string clusterName=%s \\\n", opts.ClusterName)
+	fmt.Fprintf(w, "    --set fullnameOverride=%s \\\n", opts.ReleaseName)
 	fmt.Fprintf(w, "    --set credentialsSecretName=%s \\\n", CredentialsSecretName)
 	fmt.Fprintf(w, "    --set 'namespaceAllowlist={%s}' \\\n", strings.Join(opts.Namespaces, ","))
 	fmt.Fprintf(w, "    --set agent.platformUrl=%s \\\n", opts.PlatformURL)

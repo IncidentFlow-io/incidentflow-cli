@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -35,7 +36,7 @@ func env(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, k := range []string{"ENV", "APP_URL", "API_URL", "WORKSPACE", "TOKEN", "REFRESH_TOKEN", "TOKEN_API_URL", "LOG_FORMAT"} {
+	for _, k := range []string{"ENV", "APP_URL", "API_URL", "WORKSPACE", "TOKEN", "REFRESH_TOKEN", "TOKEN_API_URL", "LOG_FORMAT", "API_TOKEN", "PROFILE"} {
 		t.Setenv("INCIDENTFLOW_"+k, "")
 	}
 	t.Setenv("KUBECONFIG", filepath.Join(home, "no-kubeconfig"))
@@ -63,13 +64,9 @@ func run(t *testing.T, args ...string) result {
 	resetFlags(rootCmd)
 	var out, errb bytes.Buffer
 	output.SetWriters(&out, &errb)
-	rootCmd.SetArgs(args)
 	rootCmd.SetOut(&errb)
 	rootCmd.SetErr(&errb)
-	err := rootCmd.Execute()
-	if err != nil {
-		output.Fatal(err)
-	}
+	err := execute(context.Background(), args)
 	output.SetJSON(false)
 	return result{stdout: out.String(), stderr: errb.String(), err: err}
 }
@@ -82,6 +79,7 @@ func resetFlags(cmd *cobra.Command) {
 	}
 	cmd.Flags().VisitAll(reset)
 	cmd.PersistentFlags().VisitAll(reset)
+	cmd.SetContext(nil) //nolint:staticcheck // cobra keeps the context of the previous run
 	for _, c := range cmd.Commands() {
 		resetFlags(c)
 	}

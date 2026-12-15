@@ -136,6 +136,9 @@ func TestClientFromConfigBindsRefreshedTokens(t *testing.T) {
 	t.Setenv("HOME", home)
 	cfg := &config.Config{Env: config.EnvLocal, APIURL: srv.URL}
 	cfg.SetCredentials(devAccess, devRefresh, "ws")
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
 
 	c, err := NewClientFromConfig(cfg)
 	if err != nil {

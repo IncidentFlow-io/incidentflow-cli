@@ -78,7 +78,7 @@ func NewClient(contextName string) (*Client, error) {
 	}
 	if name == "" {
 		return nil, fmt.Errorf(
-			"no Kubernetes context found.\n\nRun:\n  kubectl config get-contexts\n  kubectl config use-context <context>\n\nor pass --context <name>",
+			"no Kubernetes context found.\n\nRun:\n  kubectl config get-contexts\n  kubectl config use-context <context>\n\nor pass --kube-context <name>",
 		)
 	}
 	kctx, ok := raw.Contexts[name]

@@ -61,7 +61,7 @@ func TestVersionCommand(t *testing.T) {
 	}
 
 	r = run(t, "version", "-o", "json")
-	var got map[string]string
+	var got map[string]any
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got["version"] != "v9.9.9" {
 		t.Errorf("version -o json: err=%v stdout=%q", err, r.stdout)
 	}

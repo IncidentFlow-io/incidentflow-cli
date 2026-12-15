@@ -18,37 +18,81 @@ import (
 	"os"
 	"time"
 
+	"github.com/incidentflow/incidentflow-cli/internal/errs"
 	"golang.org/x/term"
 )
 
 const (
-	FormatText = "text"
-	FormatJSON = "json"
+	FormatText     = "text"
+	FormatJSON     = "json"
+	FormatJSONL    = "jsonl"
+	FormatMarkdown = "markdown"
 )
 
 var (
-	useJSON bool
-	stdout  io.Writer = redactingWriter{os.Stdout}
-	stderr  io.Writer = redactingWriter{os.Stderr}
+	// useJSON is true for both machine formats: no progress, no prompts, no
+	// colors, errors as JSON. format tells them apart.
+	useJSON        bool
+	format         = FormatText
+	noColor        bool
+	nonInteractive bool
+	debug          bool
+	stdout         io.Writer = redactingWriter{os.Stdout}
+	stderr         io.Writer = redactingWriter{os.Stderr}
 	// rawStderr is the unwrapped stderr, for terminal detection.
 	rawStderr io.Writer = os.Stderr
 )
 
 // SetFormat selects the data format from the --output flag value.
-func SetFormat(format string) error {
-	switch format {
+func SetFormat(f string) error {
+	switch f {
 	case "", FormatText:
-		useJSON = false
-	case FormatJSON:
-		useJSON = true
+		format, useJSON = FormatText, false
+	case FormatMarkdown:
+		format, useJSON = FormatMarkdown, false
+	case FormatJSON, FormatJSONL:
+		format, useJSON = f, true
 	default:
-		return fmt.Errorf("unknown output format %q — valid values: text, json", format)
+		return errs.Usage("unknown output format %q — valid values: text, json, jsonl, markdown", f)
 	}
 	return nil
 }
 
-func SetJSON(v bool) { useJSON = v }
-func IsJSON() bool   { return useJSON }
+func SetJSON(v bool) {
+	format, useJSON = FormatText, v
+	if v {
+		format = FormatJSON
+	}
+}
+
+// IsJSON reports whether a machine format (json or jsonl) is selected.
+func IsJSON() bool { return useJSON }
+
+// Format is the selected output format.
+func Format() string { return format }
+
+// SetNoColor disables colors (--no-color).
+func SetNoColor(v bool) { noColor = v }
+
+// SetNonInteractive forbids prompts and opening a browser (--non-interactive).
+func SetNonInteractive(v bool) { nonInteractive = v }
+
+func NonInteractive() bool { return nonInteractive }
+
+// SetDebug enables request diagnostics on stderr (--debug).
+func SetDebug(v bool) { debug = v }
+
+// Debug reports a diagnostic event. Fields never contain credentials, and
+// registered secrets are removed from the text like everywhere else.
+func Debug(event, msg string, fields Fields) {
+	switch {
+	case !debug:
+	case jsonLogs:
+		writeRecord(LevelDebug, event, msg, fields)
+	default:
+		fmt.Fprintf(stderr, "debug: %s\n", redactString(msg))
+	}
+}
 
 // SetWriters redirects stdout/stderr (tests).
 func SetWriters(out, err io.Writer) {
@@ -66,11 +110,11 @@ func Text() bool { return !useJSON && !jsonLogs }
 
 // Interactive reports whether the CLI may prompt the user.
 func Interactive() bool {
-	return !useJSON && !jsonLogs && term.IsTerminal(int(os.Stdin.Fd()))
+	return !useJSON && !jsonLogs && !nonInteractive && term.IsTerminal(int(os.Stdin.Fd()))
 }
 
 func colorEnabled() bool {
-	if useJSON || jsonLogs || os.Getenv("NO_COLOR") != "" {
+	if useJSON || jsonLogs || noColor || os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	f, ok := rawStderr.(*os.File)
@@ -163,7 +207,7 @@ func Error(msg string) {
 
 // Fatal prints the error that ends the command.
 func Fatal(err error) {
-	fields := Fields{}
+	fields := Fields{"kind": string(errs.KindOf(err)), "retryable": errs.Retryable(err)}
 	var withFields interface{ JSONFields() map[string]any }
 	if errors.As(err, &withFields) {
 		for k, v := range withFields.JSONFields() {
@@ -173,13 +217,23 @@ func Fatal(err error) {
 
 	switch {
 	case jsonLogs:
+		// "code" is a redacted key in platform logs (OAuth codes).
+		if code, ok := fields["code"]; ok {
+			fields["error_code"] = code
+			delete(fields, "code")
+		}
 		writeRecord(LevelError, "command_failed", err.Error(), fields)
 	case useJSON:
 		body := map[string]any{"message": err.Error()}
 		for k, v := range fields {
 			body[k] = v
 		}
-		_ = writeJSON(stderr, Redact(map[string]any{"error": body}))
+		safe := Redact(body).(map[string]any)
+		if code, ok := body["code"].(string); ok {
+			// An error code, not an OAuth code: scripts branch on it.
+			safe["code"] = redactString(code)
+		}
+		_ = writeJSON(stderr, map[string]any{"error": safe})
 	default:
 		// Same redaction as the JSON modes: an error can quote a server
 		// response or a failed helm command.
@@ -195,6 +249,7 @@ func JSON(v any) error {
 func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
 }
 

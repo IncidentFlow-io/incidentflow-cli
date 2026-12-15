@@ -63,7 +63,11 @@ func (c *Client) RegisterAgent(ctx context.Context, registrationToken, clusterNa
 		return nil, err
 	}
 	var resp RegisteredAgent
-	if err := c.sendWithToken(ctx, "POST", "/api/v1/agents/register", payload, &resp, ""); err != nil {
+	raw, err := c.roundTrip(ctx, "POST", "/api/v1/agents/register", payload, "")
+	if err == nil {
+		err = raw.decode(&resp)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("registering agent: %w", err)
 	}
 	if resp.AgentID == "" || resp.AgentToken == "" {

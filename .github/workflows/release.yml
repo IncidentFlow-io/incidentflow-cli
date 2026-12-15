@@ -113,7 +113,7 @@ jobs:
           name="${BIN}_${VERSION#v}_${GOOS}_${GOARCH}"
           mkdir -p "dist/${name}"
           go build -trimpath \
-            -ldflags "-s -w -X ${MODULE}/internal/cli.Version=${VERSION}" \
+            -ldflags "-s -w -X ${MODULE}/internal/cli.Version=${VERSION} -X ${MODULE}/internal/cli.Commit=$(git rev-parse --short HEAD) -X ${MODULE}/internal/cli.BuiltAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -o "dist/${name}/${BIN}" ./cmd/incidentflow
           cp README.md "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
@@ -131,6 +131,8 @@ jobs:
           out="$("$dir"/*/"${BIN}" --version)"
           echo "$out"
           [[ "$out" == *"$VERSION"* ]]
+          "$dir"/*/"${BIN}" version --output json |
+            jq -e --arg v "$VERSION" '.version == $v and .commit != null and .built_at != null'
 
       - name: Upload archive
         uses: actions/upload-artifact@v7.0.2

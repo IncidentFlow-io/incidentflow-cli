@@ -54,9 +54,11 @@ Documents are Markdown. A file may start with the fields of the document:
 			use: "search <query>", short: "Search documents by meaning or words",
 			long: `Search documents by meaning or words, best match first.
 
-Returns short previews; use ` + "`knowledge get`" + ` for the full document. A score is
-only comparable within one result list. If the search index is down the command
-exits 10 instead of reporting that nothing was found.`,
+Returns short previews; use ` + "`knowledge get`" + ` with the ID column for the full
+document. Rows are ranked by relevance plus a bonus for the document type and
+freshness, so SCORE (the plain similarity) does not always decrease down the
+list. A score is only comparable within one result list. If the search index is
+down the command exits 10 instead of reporting that nothing was found.`,
 			example: `  incidentflow knowledge search "CrashLoopBackOff" --limit 5
   incidentflow knowledge search OOMKilled --mode keyword --compact -o json`,
 			op: "searchKnowledge", args: []string{"q"},
@@ -69,7 +71,15 @@ exits 10 instead of reporting that nothing was found.`,
 		}).command(),
 		(&resource{
 			use: "get <knowledge-id>", short: "Show one document", op: "getKnowledge", args: id,
-			long: `Show one document. --output markdown prints only its text.`,
+			long: `Show one document. --output markdown prints only its text.
+
+The id is the document's UUID (the ID column of search and list), its document
+id (the id it was saved with), or its exact title, case ignored. When a document
+id or title names several documents the command exits 6 and lists their UUIDs;
+use one of those.`,
+			example: `  incidentflow knowledge get 3f2c1a9e-8b7d-4c6e-9a1b-2d3e4f5a6b7c
+  incidentflow knowledge get coredns-timeouts -o markdown > runbook.md
+  incidentflow knowledge get "CoreDNS timeouts"`,
 			compact: []string{"id", "type", "title", "service", "cluster", "namespace", "severity", "status", "tags",
 				"updated_at", "review.state", "text"},
 			text: printDocumentText,
@@ -530,7 +540,9 @@ since the export.`,
 				return err
 			}
 			body["expected_updated_at"] = expected
-			path, _, err := openapi.MustFind("updateKnowledge").Request(url.Values{"entry_id": args})
+			// The argument may be a document id or title; writes need the entry UUID.
+			entryID := cmpOr(entry.str("id"), args[0])
+			path, _, err := openapi.MustFind("updateKnowledge").Request(url.Values{"entry_id": {entryID}})
 			if err != nil {
 				return err
 			}

@@ -587,6 +587,25 @@ func TestKnowledgeUpdateKeepsOtherFieldsAndTheRevision(t *testing.T) {
 	}
 }
 
+// A document id is resolved by the server on GET; the PUT must address the entry UUID.
+func TestKnowledgeUpdateByDocumentIDWritesTheEntryID(t *testing.T) {
+	api := knowledgeAPI(t)
+	e := keyEnv(t, api)
+	file := filepath.Join(e.home, "dns.md")
+	_ = os.WriteFile(file, []byte("---\ntitle: DNS\n---\nnew\n"), 0o600)
+	if r := e.run(t, "knowledge", "update", "dns", "--file", file, "-o", "json"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	reqs := api.requests()
+	get, put := reqs[len(reqs)-2], reqs[len(reqs)-1]
+	if get.Method != "GET" || !strings.HasSuffix(get.Path, "/knowledge/dns") {
+		t.Errorf("get: %+v", get)
+	}
+	if put.Method != "PUT" || !strings.HasSuffix(put.Path, "/knowledge/"+docID) {
+		t.Errorf("put: %+v", put)
+	}
+}
+
 func TestKnowledgeCreate(t *testing.T) {
 	api := knowledgeAPI(t)
 	e := keyEnv(t, api)

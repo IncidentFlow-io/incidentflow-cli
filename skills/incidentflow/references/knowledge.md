@@ -11,6 +11,8 @@ incidentflow knowledge get <knowledge-id> -o markdown
 ```
 
 - Results carry a preview. Read the full document only for the one you need.
+- Pass the `id` from the results to `get`. A document id (`coredns-timeouts`) or the exact title also works. If it names several documents, `get` exits 6 and the error lists their UUIDs: pick one by its title or ask the user.
+- Rows are ranked by relevance plus a bonus for type and freshness, so `score` does not always decrease down the list.
 - For similar previous incidents, search the symptom and the service with `--type incident,postmortem,rca`.
 - Exit 10 means search is down. That is different from finding nothing.
 - A document can be old or wrong. Check `updated_at`, and compare it with the evidence of this incident.
@@ -34,4 +36,4 @@ incidentflow knowledge diff <knowledge-id> --file doc.md
 incidentflow knowledge update <knowledge-id> --file doc.md -o json
 ```
 
-Exit 6 means somebody changed the document in the meantime. Export it again and repeat the edit; do not force it. Never put secrets or customer data in a document.
+`export`, `diff` and `update` take the same ids as `get`. Exit 6 from `update` means somebody changed the document in the meantime. Export it again and repeat the edit; do not force it. Never put secrets or customer data in a document.

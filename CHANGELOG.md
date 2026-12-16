@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.1 (2026-12-15)
+
+### Changed
+
+- `knowledge get`, `export`, `diff` and `update` take a document id (`coredns-timeouts`) or the exact title as well as the UUID. Needs a platform-api that resolves document ids (deployed 2026-12-16); an older one answers 404 for anything but a UUID.
+- When a document id or title names several documents, the command exits 6 and the error lists their UUIDs.
+- `knowledge search --help` explains that rows are ranked with a type and freshness bonus, so `SCORE` does not always decrease.
+
+### Fixed
+
+- `knowledge update <document-id>` sends the change to the document's UUID; with a document id it would have been sent to a path that does not exist.
+
+## 0.2.0 (2026-12-15)
 
 Needs a platform-api with Public API 1.1 for the new commands.
 

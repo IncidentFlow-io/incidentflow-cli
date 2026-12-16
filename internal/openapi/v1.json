@@ -10575,6 +10575,49 @@
               }
             }
           },
+          "409": {
+            "description": "The document id or title names several documents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "request_id"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "example": {
+                  "code": "ambiguous_knowledge_id",
+                  "message": "'Recover api' matches several knowledge entries; use one of: 8b0e7a2c-4f3d-4c1e-9a6b-1d2e3f4a5b6c, 2c4e6a8b-0d1f-4a3b-8c5d-7e9f1a2b3c4d",
+                  "request_id": "example-request-id"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Knowledge entry not found in this workspace",
             "content": {
@@ -10619,7 +10662,7 @@
             }
           }
         },
-        "description": "Returns one private knowledge document with its Markdown text. Requires a personal API key with the `knowledge:read` scope.",
+        "description": "Returns one private knowledge document with its Markdown text. `entry_id` is the document's UUID, its `document_id`, or its exact title (case ignored); archived documents are found only by UUID. When a `document_id` or title names several documents the answer is 409 with their UUIDs in `details.candidates`. Writes (`PUT`, `DELETE`) take the UUID only. Requires a personal API key with the `knowledge:read` scope.",
         "x-required-scopes": [
           "knowledge:read"
         ],

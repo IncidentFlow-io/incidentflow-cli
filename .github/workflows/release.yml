@@ -1,5 +1,10 @@
 name: release
 
+# Runs on our own runners (infrastructure/helm/gha-runner-scale-set), except publishing:
+# release and homebrew need gh and Homebrew, which our runner image does not have.
+# To go back to GitHub's, set the repository variable BUILD_RUNNER=ubuntu-latest.
+# This repository is public: never use these runners in a workflow that pull requests can start.
+#
 # Push a tag to release:
 #   v0.1.0       -> GitHub Release + Homebrew formula update
 #   v0.2.0-rc.1  -> GitHub pre-release only (Homebrew tap is not touched)
@@ -25,7 +30,7 @@ env:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.BUILD_RUNNER || 'gha-runner-small-local-light' }}
     outputs:
       version: ${{ steps.release.outputs.version }}
       prerelease: ${{ steps.release.outputs.prerelease }}
@@ -57,7 +62,7 @@ jobs:
   test:
     needs:
       - prepare
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.BUILD_RUNNER || 'gha-runner-small-local-light' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -88,7 +93,7 @@ jobs:
           - { goos: darwin, goarch: amd64 }
           - { goos: linux, goarch: arm64 }
           - { goos: linux, goarch: amd64 }
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.BUILD_RUNNER || 'gha-runner-small-local-light' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
